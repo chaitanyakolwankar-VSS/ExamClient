@@ -1,0 +1,1298 @@
+import { useState, useMemo } from "react";
+import Swal from "sweetalert2";
+import {
+  AlertTriangle,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  Eye,
+  FileCheck,
+  FileEdit,
+  Lock,
+  Plus,
+  Save,
+  Send,
+  Sparkles,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
+import {
+  BillingService,
+  numberToWords,
+} from "../../../services/BillingService";
+import type { BillItem, StaffClaimResponse } from "../../../services/BillingService";
+
+interface Props {
+  claim: StaffClaimResponse;
+  onSaveCorrections: (updated: StaffClaimResponse) => void;
+  onApprove: (claim: StaffClaimResponse) => void;
+  onPreviewPdf: (claim: StaffClaimResponse) => void;
+  onClose: () => void;
+}
+
+export default function BillingClaimReviewModal({
+  claim,
+  onSaveCorrections,
+  onApprove,
+  onPreviewPdf,
+  onClose,
+}: Props) {
+  const isExternal = claim.roleType === "external" || (claim as any).isExternal === true;
+  const isModerator = claim.roleType === "moderator" || isExternal;
+  const isApproved = claim.status === "APPROVED";
+  const isSubmitted = claim.status === "SUBMITTED";
+  const isManualEntry = !isApproved && !isSubmitted;
+
+  // Form state for admin edits
+  // Moderator TA & CAP allowances
+  const [travelDays, setTravelDays] = useState(
+    claim.travelDays !== undefined ? claim.travelDays : isExternal ? 1 : 0
+  );
+  const [travelRate, setTravelRate] = useState(claim.travelRate || 200);
+
+  const [capDays, setCapDays] = useState(
+    claim.capDays !== undefined ? claim.capDays : isModerator ? 1 : 0
+  );
+  const [capRate, setCapRate] = useState(claim.capRate || 175);
+
+  const [attendedSeniorSupDays, setAttendedSeniorSupDays] = useState(
+    claim.attendedSeniorSupDays || 0
+  );
+  const [seniorSupRate, setSeniorSupRate] = useState(
+    claim.seniorSupRate || 250
+  );
+
+  const [attendedJuniorSupDays, setAttendedJuniorSupDays] = useState(
+    claim.attendedJuniorSupDays || 0
+  );
+  const [juniorSupRate, setJuniorSupRate] = useState(
+    claim.juniorSupRate || 150
+  );
+
+  const [paperCount, setPaperCount] = useState(claim.paperCount || 0);
+  const [paperSubject, setPaperSubject] = useState(claim.paperSubject || "");
+  const [paperSemester, setPaperSemester] = useState(claim.paperSemester || "Sem-3");
+  const [paperRate, setPaperRate] = useState(claim.paperRate || (isModerator ? 20 : 16));
+
+  const [paperItems, setPaperItems] = useState<BillItem[]>(() => {
+    if (claim.paperItems && claim.paperItems.length > 0) {
+      return claim.paperItems;
+    }
+    const defRate = claim.paperRate || (isModerator ? 20 : 16);
+    if (
+      claim.paperCount > 0 ||
+      claim.owpCount > 0 ||
+      claim.twCount > 0 ||
+      claim.paperSubject ||
+      (claim.practicalCount || 0) > 0 ||
+      (claim.oralCount || 0) > 0 ||
+      (claim.projectOralCount || 0) > 0 ||
+      (claim.meCount || 0) > 0
+    ) {
+      const th = claim.paperCount || 0;
+      const ow = claim.owpCount || 0;
+      const tw = claim.twCount || 0;
+      const pr = claim.practicalCount !== undefined ? claim.practicalCount : ow;
+      const orC = claim.oralCount || 0;
+      const prOral = claim.projectOralCount || 0;
+      const me = claim.meCount || 0;
+      const tt = claim.ttCount || 0;
+      const total = isModerator
+        ? th * defRate
+        : th * defRate +
+        pr * (claim.practicalRate || claim.owpRate || 10) +
+        orC * (claim.oralRate || 10) +
+        tw * (claim.twRate || 6) +
+        prOral * (claim.projectOralRate || 25) +
+        me * (claim.meRate || 100) +
+        tt * (claim.ttRate || 4);
+
+      return [
+        {
+          id: "sub-1",
+          subject: claim.paperSubject || "",
+          semester: claim.paperSemester || "Sem-3",
+          rate: defRate,
+          count: th,
+          theoryCount: th,
+          theoryRate: defRate,
+          owpCount: ow,
+          owpRate: claim.owpRate || 10,
+          practicalCount: pr,
+          practicalRate: claim.practicalRate || claim.owpRate || 10,
+          oralCount: orC,
+          oralRate: claim.oralRate || 10,
+          twCount: tw,
+          twRate: claim.twRate || 6,
+          projectOralCount: prOral,
+          projectOralRate: claim.projectOralRate || 25,
+          meCount: me,
+          meRate: claim.meRate || 100,
+          ttCount: tt,
+          ttRate: claim.ttRate || 4,
+          total,
+        },
+      ];
+    }
+    return [
+      {
+        id: "sub-1",
+        subject: "",
+        semester: "Sem-3",
+        rate: defRate,
+        count: 0,
+        theoryCount: 0,
+        theoryRate: defRate,
+        twCount: 0,
+        twRate: claim.twRate || 6,
+        practicalCount: 0,
+        practicalRate: claim.practicalRate || claim.owpRate || 10,
+        oralCount: 0,
+        oralRate: claim.oralRate || claim.owpRate || 10,
+        projectOralCount: 0,
+        projectOralRate: claim.projectOralRate || 25,
+        meCount: 0,
+        meRate: claim.meRate || 100,
+        owpCount: 0,
+        owpRate: claim.owpRate || 10,
+        ttCount: 0,
+        ttRate: claim.ttRate || 4,
+        total: 0,
+      },
+    ];
+  });
+
+  const handleAddPaperItem = () => {
+    const defRate = Number(paperRate) || (isModerator ? 20 : 16);
+    setPaperItems((prev) => [
+      ...prev,
+      {
+        id: "sub-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6),
+        subject: "",
+        semester: "Sem-3",
+        rate: defRate,
+        count: 0,
+        theoryCount: 0,
+        theoryRate: defRate,
+        twCount: 0,
+        twRate: Number(twRate) || 6,
+        practicalCount: 0,
+        practicalRate: Number(practicalRate) || Number(owpRate) || 10,
+        oralCount: 0,
+        oralRate: Number(oralRate) || Number(owpRate) || 10,
+        projectOralCount: 0,
+        projectOralRate: Number(projectOralRate) || 25,
+        meCount: 0,
+        meRate: Number(meRate) || 100,
+        owpCount: 0,
+        owpRate: Number(owpRate) || 10,
+        ttCount: 0,
+        ttRate: Number(ttRate) || 4,
+        total: 0,
+      },
+    ]);
+  };
+
+  const handleRemovePaperItem = (index: number) => {
+    setPaperItems((prev) => {
+      const defRate = Number(paperRate) || (isModerator ? 20 : 16);
+      if (prev.length <= 1) {
+        return [
+          {
+            id: "sub-1",
+            subject: "",
+            semester: "Sem-3",
+            rate: defRate,
+            count: 0,
+            theoryCount: 0,
+            theoryRate: defRate,
+            twCount: 0,
+            twRate: Number(twRate) || 6,
+            practicalCount: 0,
+            practicalRate: Number(practicalRate) || Number(owpRate) || 10,
+            oralCount: 0,
+            oralRate: Number(oralRate) || Number(owpRate) || 10,
+            projectOralCount: 0,
+            projectOralRate: Number(projectOralRate) || 25,
+            meCount: 0,
+            meRate: Number(meRate) || 100,
+            owpCount: 0,
+            owpRate: Number(owpRate) || 10,
+            ttCount: 0,
+            ttRate: Number(ttRate) || 4,
+            total: 0,
+          },
+        ];
+      }
+      return prev.filter((_, i) => i !== index);
+    });
+  };
+
+  const handleUpdatePaperItem = (index: number, patch: Partial<BillItem>) => {
+    setPaperItems((prev) => {
+      const next = [...prev];
+      const cur = next[index];
+      const updated = { ...cur, ...patch };
+
+      if (isModerator) {
+        const defRate = Number(paperRate) || 20;
+        const rate = updated.rate !== undefined && updated.rate > 0 ? updated.rate : defRate;
+        const count = Number(updated.count) || 0;
+        updated.rate = rate;
+        updated.count = count;
+        updated.theoryCount = count;
+        updated.total = count * rate;
+      } else {
+        const thRate = updated.theoryRate || updated.rate || Number(paperRate) || 16;
+        const tRate = updated.twRate || Number(twRate) || 6;
+        const prRate = updated.practicalRate || Number(practicalRate) || updated.owpRate || Number(owpRate) || 10;
+        const orRate = updated.oralRate || Number(oralRate) || Number(owpRate) || 10;
+        const projOrRate = updated.projectOralRate || Number(projectOralRate) || 25;
+        const mRate = updated.meRate || Number(meRate) || 100;
+        const ttR = updated.ttRate || Number(ttRate) || 4;
+
+        const thCount = updated.theoryCount !== undefined ? Number(updated.theoryCount) : Number(updated.count) || 0;
+        const tCount = Number(updated.twCount) || 0;
+        const prCount = updated.practicalCount !== undefined ? Number(updated.practicalCount) : (updated.owpCount ? Number(updated.owpCount) : 0);
+        const orCount = Number(updated.oralCount) || 0;
+        const projOrCount = Number(updated.projectOralCount) || 0;
+        const mCount = Number(updated.meCount) || 0;
+        const ttC = Number(updated.ttCount) || 0;
+
+        updated.count = thCount;
+        updated.theoryCount = thCount;
+        updated.theoryRate = thRate;
+        updated.twCount = tCount;
+        updated.twRate = tRate;
+        updated.practicalCount = prCount;
+        updated.practicalRate = prRate;
+        updated.oralCount = orCount;
+        updated.oralRate = orRate;
+        updated.projectOralCount = projOrCount;
+        updated.projectOralRate = projOrRate;
+        updated.meCount = mCount;
+        updated.meRate = mRate;
+        updated.owpCount = prCount;
+        updated.owpRate = prRate;
+        updated.ttCount = ttC;
+        updated.ttRate = ttR;
+
+        updated.total = thCount * thRate + tCount * tRate + prCount * prRate + orCount * orRate + projOrCount * projOrRate + mCount * mRate + ttC * ttR;
+      }
+
+      next[index] = updated;
+      return next;
+    });
+  };
+
+  const totalPaperCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.theoryCount ?? it.count) || 0), 0);
+  }, [paperItems]);
+
+  const totalTwCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.twCount) || 0), 0);
+  }, [paperItems]);
+
+  const totalPracticalCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (it.practicalCount !== undefined ? Number(it.practicalCount) : (it.owpCount ? Number(it.owpCount) : 0)), 0);
+  }, [paperItems]);
+
+  const totalOralCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.oralCount) || 0), 0);
+  }, [paperItems]);
+
+  const totalProjectOralCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.projectOralCount) || 0), 0);
+  }, [paperItems]);
+
+  const totalMeCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.meCount) || 0), 0);
+  }, [paperItems]);
+
+  const totalTtCount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.ttCount) || 0), 0);
+  }, [paperItems]);
+
+  const totalSubjectsAmount = useMemo(() => {
+    return paperItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+  }, [paperItems]);
+
+  const [practicalRate, setPracticalRate] = useState(claim.practicalRate || claim.owpRate || 10);
+  const [oralRate, setOralRate] = useState(claim.oralRate || claim.owpRate || 10);
+  const [projectOralRate, setProjectOralRate] = useState(claim.projectOralRate || 25);
+  const [meRate, setMeRate] = useState(claim.meRate || 100);
+  const [owpCount, setOwpCount] = useState(claim.owpCount || 0);
+  const [owpSubject, setOwpSubject] = useState(claim.owpSubject || "");
+  const [owpRate, setOwpRate] = useState(claim.owpRate || 10);
+
+  const [twCount, setTwCount] = useState(claim.twCount || 0);
+  const [twRate, setTwRate] = useState(claim.twRate || 6);
+
+  const [ttCount, setTtCount] = useState(claim.ttCount || 0);
+  const [ttRate, setTtRate] = useState(claim.ttRate || 4);
+
+  const [otherAmount, setOtherAmount] = useState(claim.otherAmount || 0);
+  const [otherDescription, setOtherDescription] = useState(
+    claim.otherDescription || ""
+  );
+
+  const [bankAccNo, setBankAccNo] = useState(claim.bankAccNo || "");
+  const [bankName, setBankName] = useState(claim.bankName || "");
+  const [ifscCode, setIfscCode] = useState(claim.ifscCode || "");
+
+  const [adminRemarks, setAdminRemarks] = useState(claim.adminRemarks || "");
+
+  // Live total calculation
+  const calculatedTotal = useMemo(() => {
+    if (isModerator) {
+      const trav = isExternal ? (Number(travelDays) || 0) * (Number(travelRate) || 200) : 0;
+      const cap = (Number(capDays) || 0) * (Number(capRate) || 175);
+      const papers = totalSubjectsAmount;
+      const other = Number(otherAmount) || 0;
+      return Math.round(trav + cap + papers + other);
+    }
+
+    const sr = (Number(attendedSeniorSupDays) || 0) * (Number(seniorSupRate) || 250);
+    const jr = (Number(attendedJuniorSupDays) || 0) * (Number(juniorSupRate) || 150);
+    const subjects = totalSubjectsAmount;
+    const other = Number(otherAmount) || 0;
+    return Math.round(sr + jr + subjects + other);
+  }, [
+    isModerator,
+    isExternal,
+    travelDays,
+    travelRate,
+    capDays,
+    capRate,
+    attendedSeniorSupDays,
+    seniorSupRate,
+    attendedJuniorSupDays,
+    juniorSupRate,
+    totalSubjectsAmount,
+    otherAmount,
+  ]);
+
+  const words = useMemo(() => numberToWords(calculatedTotal), [calculatedTotal]);
+
+  const getCurrentClaimPayload = (): StaffClaimResponse => {
+    const validItems = paperItems.filter(
+      (it) =>
+        it.subject.trim() ||
+        it.count > 0 ||
+        (it.theoryCount || 0) > 0 ||
+        (it.twCount || 0) > 0 ||
+        (it.practicalCount || 0) > 0 ||
+        (it.oralCount || 0) > 0 ||
+        (it.projectOralCount || 0) > 0 ||
+        (it.meCount || 0) > 0 ||
+        (it.owpCount || 0) > 0 ||
+        (it.ttCount || 0) > 0
+    );
+    const sumTheory = validItems.reduce((acc, it) => acc + (Number(it.theoryCount ?? it.count) || 0), 0);
+    const sumTw = validItems.reduce((acc, it) => acc + (Number(it.twCount) || 0), 0);
+    const sumPractical = validItems.reduce((acc, it) => acc + (it.practicalCount !== undefined ? Number(it.practicalCount) : (it.owpCount ? Number(it.owpCount) : 0)), 0);
+    const sumOral = validItems.reduce((acc, it) => acc + (Number(it.oralCount) || 0), 0);
+    const sumProjectOral = validItems.reduce((acc, it) => acc + (Number(it.projectOralCount) || 0), 0);
+    const sumMe = validItems.reduce((acc, it) => acc + (Number(it.meCount) || 0), 0);
+    const sumTt = validItems.reduce((acc, it) => acc + (Number(it.ttCount) || 0), 0);
+    const subjects = validItems.map((it) => it.subject.trim()).filter(Boolean).join(", ");
+    const primarySem = validItems[0]?.semester || paperSemester || "Sem-3";
+
+    return {
+      ...claim,
+      roleType: claim.roleType,
+      status: isApproved ? "APPROVED" : "SUBMITTED",
+      submittedAt: claim.submittedAt || new Date().toISOString(),
+      travelDays: isExternal ? Number(travelDays) || 0 : 0,
+      travelRate: isExternal ? Number(travelRate) || 200 : 0,
+      capDays: Number(capDays) || 0,
+      capRate: Number(capRate) || 175,
+      leaveDays: 0,
+      leaveDatesAndReason: "",
+      attendedSeniorSupDays: Number(attendedSeniorSupDays) || 0,
+      seniorSupRate: Number(seniorSupRate) || 250,
+      attendedJuniorSupDays: Number(attendedJuniorSupDays) || 0,
+      juniorSupRate: Number(juniorSupRate) || 150,
+      paperItems: validItems.length > 0 ? validItems : paperItems,
+      paperCount: sumTheory,
+      paperSubject: subjects,
+      paperSemester: primarySem,
+      paperRate: Number(paperRate) || (isModerator ? 20 : 16),
+      twCount: sumTw,
+      twRate: Number(twRate) || 6,
+      practicalCount: sumPractical,
+      practicalRate: Number(practicalRate) || Number(owpRate) || 10,
+      oralCount: sumOral,
+      oralRate: Number(oralRate) || Number(owpRate) || 10,
+      projectOralCount: sumProjectOral,
+      projectOralRate: Number(projectOralRate) || 25,
+      meCount: sumMe,
+      meRate: Number(meRate) || 100,
+      owpCount: sumPractical,
+      owpSubject: subjects,
+      owpRate: Number(owpRate) || 10,
+      ttCount: sumTt,
+      ttRate: Number(ttRate) || 4,
+      otherAmount: Number(otherAmount) || 0,
+      otherDescription: otherDescription.trim(),
+      bankAccNo: bankAccNo.trim(),
+      bankName: bankName.trim(),
+      ifscCode: ifscCode.trim(),
+      adminRemarks: adminRemarks.trim(),
+      priceSetId: claim.priceSetId,
+      priceSetName: claim.priceSetName,
+      showPricingToStaff: claim.showPricingToStaff,
+      grandTotal: calculatedTotal,
+      amountInWords: words,
+    };
+  };
+
+  const handleSave = () => {
+    const updated = getCurrentClaimPayload();
+    onSaveCorrections(updated);
+    Swal.fire({
+      toast: true,
+      position: "top-end",
+      icon: "success",
+      title: `Saved corrections for ${claim.staffName}!`,
+      showConfirmButton: false,
+      timer: 1800,
+    });
+  };
+
+  const handleApproveClick = async () => {
+    const isAlreadyApproved = claim.status === "APPROVED";
+    const res = await Swal.fire({
+      title: isAlreadyApproved ? "Re-Approve Claim?" : "Approve & Lock Claim?",
+      html: `
+        <div style="font-size: 13px; text-align: left; line-height: 1.5;">
+          <p>Are you sure you want to approve remuneration claim for <b>${claim.staffName}</b>?</p>
+          <ul style="margin: 8px 0; padding-left: 20px;">
+            <li>Approved Grand Total: <b>₹ ${calculatedTotal.toLocaleString()}</b></li>
+            <li>Bank A/C: <b>${bankAccNo || "Not specified"}</b></li>
+          </ul>
+          <p style="color: #059669; font-weight: bold;">
+            ✓ The staff member's email link will be locked and permanently closed.
+          </p>
+          <p style="color: #2563eb; font-weight: bold;">
+            ✓ An approval notification email with PDF download link will be dispatched to ${claim.email || "staff"}.
+          </p>
+        </div>
+      `,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Yes, Approve & Send Mail",
+      confirmButtonColor: "#059669",
+      cancelButtonText: "Cancel",
+    });
+
+    if (res.isConfirmed) {
+      const updated = getCurrentClaimPayload();
+      onApprove(updated);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-6 pt-3 sm:pt-6">
+      <div className="relative flex max-h-[95vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl dark:bg-gray-900">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
+          <div className="flex items-center gap-3">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+              {isManualEntry ? (
+                <FileEdit className="size-4 text-emerald-600" />
+              ) : (
+                <Edit3 className="size-4 text-indigo-600" />
+              )}
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-gray-800 dark:text-white/90">
+                  {isApproved
+                    ? "Approved Remuneration Bill (Edit & Re-sanction)"
+                    : isSubmitted
+                      ? "Review & Approve Staff Claim Data"
+                      : "Fill Remuneration Claim Form (Admin Manual Entry)"}
+                </h2>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${isApproved
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : isSubmitted
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                        : "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300"
+                    }`}
+                >
+                  {isApproved
+                    ? `✓ Approved (Bill No: ${claim.savedBillNo || "Generated"})`
+                    : isSubmitted
+                      ? "Response Submitted (Needs Review)"
+                      : claim.status === "LINK_SENT"
+                        ? "Link Sent (Can Fill Manually)"
+                        : "Manual Entry (Not Sent)"}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Staff member: <b>{claim.staffName}</b> ({claim.department}) • Session:{" "}
+                {claim.sessionName}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => onPreviewPdf(getCurrentClaimPayload())}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+            >
+              <Eye className="size-3.5 text-indigo-600" />
+              <span>Preview PDF</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+            >
+              <X className="size-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Form Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs text-gray-800 dark:text-gray-200">
+          {/* Faculty Profile Bar (Identical to User View) */}
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/50 sm:grid-cols-4">
+            <div>
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">Faculty Name:</span>
+              <p className="font-bold text-gray-900 dark:text-white">{claim.staffName}</p>
+            </div>
+            <div>
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                {isExternal ? "College Name:" : "Employee Code:"}
+              </span>
+              <p className="font-bold text-gray-900 dark:text-white">
+                {isExternal ? claim.collegeName || claim.department || "Visiting Faculty" : claim.employeeCode || "-"}
+              </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">Department / Branch:</span>
+              <p className="font-bold text-gray-900 dark:text-white">{claim.department || "Administration"}</p>
+            </div>
+            <div>
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">Role / Designation:</span>
+              <p className="font-bold text-gray-900 dark:text-white">
+                {isExternal
+                  ? "External Visiting Moderator"
+                  : claim.roleType === "moderator"
+                    ? "Internal Moderator"
+                    : claim.designation || "Staff"}
+              </p>
+            </div>
+          </div>
+
+          {/* Note Banner */}
+          <div className={`rounded-xl border p-3.5 ${isApproved
+              ? "border-emerald-200 bg-emerald-50/80 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/20 dark:text-emerald-300"
+              : isSubmitted
+                ? "border-amber-200 bg-amber-50/80 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-300"
+                : "border-blue-200 bg-blue-50/80 text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-blue-300"
+            }`}>
+            <div className="flex items-center gap-2 font-semibold">
+              <Sparkles className="size-4" />
+              <span>
+                {isApproved
+                  ? "Approved Remuneration Bill"
+                  : isSubmitted
+                    ? "Admin Verification & Correction Interface"
+                    : "Admin Manual Claim Entry Form"}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed">
+              {isApproved
+                ? `This claim has already been approved (Bill No: ${claim.savedBillNo || "Generated"}). You can make any duty corrections or rate adjustments below and re-approve.`
+                : isSubmitted
+                  ? "The faculty member submitted their remuneration claim. If any of the data is incorrect or needs adjustment, you can edit it directly below. Approving will generate the official bill PDF."
+                  : "Enter the duty attendances, evaluated subject breakdown, allowances, and bank account details directly on behalf of the faculty. You can save the claim as submitted or immediately approve it."}
+            </p>
+          </div>
+
+          {/* SECTION 1: SUPERVISION OR MODERATION ALLOWANCES */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 dark:border-gray-800 dark:bg-gray-800/40">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                <Clock className="size-4 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  {isExternal
+                    ? "1. Moderator Travel Allowance (T.A.) & CAP Attendance"
+                    : isModerator
+                      ? "1. Central Assessment Program (CAP) Attendance"
+                      : "1. Supervision Duties in this Session"}
+                </span>
+              </h3>
+              <span className="text-[11px] text-gray-500">
+                {isExternal
+                  ? "Conveyance & Central Assessment Program Days"
+                  : isModerator
+                    ? "Central Assessment Program Days (Internal Staff)"
+                    : `Assigned from Supervision Letter: ${claim.assignedSeniorSupDays} Sr Days, ${claim.assignedJuniorSupDays} Jr Sessions`}
+              </span>
+            </div>
+
+            {isModerator ? (
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Travel Allowance */}
+                {isExternal && (
+                  <div className="rounded-lg border border-sky-200 bg-white p-3 dark:border-sky-950 dark:bg-gray-900">
+                    <div className="flex items-center justify-between text-xs font-bold text-sky-800 dark:text-sky-400">
+                      <span>Travel Allowance (T.A. Conveyance)</span>
+                      <span>₹ {(Number(travelDays) || 0) * (Number(travelRate) || 200)}</span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                          Days Travelled for Moderation:
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={travelDays}
+                          onChange={(e) =>
+                            setTravelDays(Math.max(0, parseInt(e.target.value) || 0))
+                          }
+                          className="mt-0.5 w-full rounded border border-sky-300 px-2 py-1 text-xs font-bold text-sky-900 dark:border-sky-700 dark:bg-gray-800 dark:text-sky-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-gray-500">Rate / Day (₹):</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={travelRate}
+                          onChange={(e) =>
+                            setTravelRate(Math.max(0, parseInt(e.target.value) || 0))
+                          }
+                          className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* CAP Allowance */}
+                <div
+                  className={`rounded-lg border border-purple-200 bg-white p-3 dark:border-purple-950 dark:bg-gray-900 ${!isExternal ? "sm:col-span-2" : ""
+                    }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-bold text-purple-800 dark:text-purple-400">
+                    <span>Central Assessment Program (CAP)</span>
+                    <span>₹ {(Number(capDays) || 0) * (Number(capRate) || 175)}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                        Days Attended CAP:
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={capDays}
+                        onChange={(e) =>
+                          setCapDays(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-purple-300 px-2 py-1 text-xs font-bold text-purple-900 dark:border-purple-700 dark:bg-gray-800 dark:text-purple-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-gray-500">Rate / Day (₹):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={capRate}
+                        onChange={(e) =>
+                          setCapRate(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Senior Supervision */}
+                <div className="rounded-lg border border-emerald-200 bg-white p-3 dark:border-emerald-950 dark:bg-gray-900">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-800 dark:text-emerald-400">
+                    <span>Senior Supervisor Duties</span>
+                    <span>₹ {attendedSeniorSupDays * seniorSupRate}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] text-gray-500">Attended Days:</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={attendedSeniorSupDays}
+                        onChange={(e) =>
+                          setAttendedSeniorSupDays(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold dark:border-gray-700 dark:bg-gray-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-gray-500">Rate / Day (₹):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={seniorSupRate}
+                        onChange={(e) =>
+                          setSeniorSupRate(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                      />
+                    </div>
+                  </div>
+                  {claim.assignedSeniorSupDates && (
+                    <p className="mt-2 text-[10px] text-gray-500">
+                      Scheduled Dates: {claim.assignedSeniorSupDates}
+                    </p>
+                  )}
+                </div>
+
+                {/* Junior Supervision */}
+                <div className="rounded-lg border border-indigo-200 bg-white p-3 dark:border-indigo-950 dark:bg-gray-900">
+                  <div className="flex items-center justify-between text-xs font-bold text-indigo-800 dark:text-indigo-400">
+                    <span>Junior Supervisor / Invigilation</span>
+                    <span>₹ {attendedJuniorSupDays * juniorSupRate}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] text-gray-500">Attended Sessions:</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={attendedJuniorSupDays}
+                        onChange={(e) =>
+                          setAttendedJuniorSupDays(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold dark:border-gray-700 dark:bg-gray-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-gray-500">Rate / Session (₹):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={juniorSupRate}
+                        onChange={(e) =>
+                          setJuniorSupRate(Math.max(0, parseInt(e.target.value) || 0))
+                        }
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                      />
+                    </div>
+                  </div>
+                  {claim.assignedJuniorSupDates && (
+                    <p className="mt-2 text-[10px] text-gray-500">
+                      Scheduled Sessions: {claim.assignedJuniorSupDates}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 2: PAPERS & ASSESSMENTS */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 dark:border-gray-800 dark:bg-gray-800/40">
+            <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+              <FileCheck className="size-4 text-blue-600 dark:text-blue-400" />
+              <span>{isModerator ? "2. Moderation of Papers" : "2. Theory Papers, Practical & Term Work"}</span>
+            </h3>
+
+            {/* Multi-Subject Repeater in Review Modal */}
+            <div className="mt-3 rounded-lg border border-indigo-100 bg-white p-3 dark:border-indigo-900/40 dark:bg-gray-900/60 shadow-sm">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold text-gray-800 dark:text-gray-200">
+                  {isModerator ? "Moderated Subjects (Add / Edit rows):" : "Evaluated Theory Subjects:"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddPaperItem}
+                  className="inline-flex items-center gap-1 rounded bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 transition"
+                >
+                  <Plus className="size-3" />
+                  <span>Add Subject</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {paperItems.map((item, index) => {
+                  if (isModerator) {
+                    const itemRate = item.rate !== undefined && item.rate > 0 ? item.rate : Number(paperRate) || 20;
+                    return (
+                      <div
+                        key={item.id || index}
+                        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-md border border-gray-200 bg-gray-50/50 dark:border-gray-700/60 dark:bg-gray-800/40"
+                      >
+                        <div className="flex-1 min-w-[140px]">
+                          <label className="block text-[10px] font-semibold text-gray-500">
+                            Subject #{index + 1}:
+                          </label>
+                          <input
+                            type="text"
+                            value={item.subject}
+                            onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
+                            placeholder="e.g. Pharmaceutics-I"
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="w-full sm:w-24">
+                          <label className="block text-[10px] font-semibold text-gray-500">
+                            Semester:
+                          </label>
+                          <select
+                            value={item.semester || "Sem-3"}
+                            onChange={(e) => handleUpdatePaperItem(index, { semester: e.target.value })}
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-1.5 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          >
+                            <option value="Sem-1">Sem-1</option>
+                            <option value="Sem-2">Sem-2</option>
+                            <option value="Sem-3">Sem-3</option>
+                            <option value="Sem-4">Sem-4</option>
+                            <option value="Sem-5">Sem-5</option>
+                            <option value="Sem-6">Sem-6</option>
+                            <option value="Sem-7">Sem-7</option>
+                            <option value="Sem-8">Sem-8</option>
+                          </select>
+                        </div>
+
+                        <div className="w-full sm:w-28">
+                          <label className="block text-[10px] font-semibold text-gray-500">
+                            Papers Count:
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.count || ""}
+                            onChange={(e) =>
+                              handleUpdatePaperItem(index, {
+                                count: Math.max(0, parseInt(e.target.value) || 0),
+                              })
+                            }
+                            placeholder="0"
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-bold text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="w-full sm:w-24">
+                          <label className="block text-[10px] font-semibold text-gray-500">
+                            Rate (₹):
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.rate || itemRate}
+                            onChange={(e) =>
+                              handleUpdatePaperItem(index, {
+                                rate: Math.max(0, parseInt(e.target.value) || 0),
+                              })
+                            }
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="w-full sm:w-24 text-right self-center">
+                          <span className="block text-[9px] text-gray-500 uppercase">Subtotal</span>
+                          <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400">
+                            ₹ {((item.count || 0) * (item.rate || itemRate)).toLocaleString()}
+                          </span>
+                        </div>
+
+                        <div className="self-center pt-1 sm:pt-3">
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePaperItem(index)}
+                            title="Remove subject"
+                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
+                            disabled={paperItems.length <= 1 && !item.subject && !item.count}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  // Internal Staff Multi-Component Row
+                  const thRate = item.theoryRate || item.rate || Number(paperRate) || 16;
+                  const tRate = item.twRate || Number(twRate) || 6;
+                  const prRate = item.practicalRate || Number(practicalRate) || item.owpRate || Number(owpRate) || 10;
+                  const orRate = item.oralRate || Number(oralRate) || Number(owpRate) || 10;
+                  const projOrRate = item.projectOralRate || Number(projectOralRate) || 25;
+                  const mRate = item.meRate || Number(meRate) || 100;
+                  const ttR = item.ttRate || Number(ttRate) || 4;
+
+                  const thCount = item.theoryCount !== undefined ? item.theoryCount : (item.count || 0);
+                  const tCount = Number(item.twCount) || 0;
+                  const prCount = item.practicalCount !== undefined ? item.practicalCount : (item.owpCount || 0);
+                  const orCount = Number(item.oralCount) || 0;
+                  const projOrCount = Number(item.projectOralCount) || 0;
+                  const mCount = Number(item.meCount) || 0;
+                  const ttC = item.ttCount || 0;
+                  const rowTotal = (thCount * thRate) + (tCount * tRate) + (prCount * prRate) + (orCount * orRate) + (projOrCount * projOrRate) + (mCount * mRate) + (ttC * ttR);
+
+                  return (
+                    <div
+                      key={item.id || index}
+                      className="rounded-lg border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-700/60 dark:bg-gray-800/40 space-y-2"
+                    >
+                      {/* Subject Name, Semester & Total */}
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 border-b border-gray-200 pb-2 dark:border-gray-700">
+                        <div className="flex items-center gap-2 flex-1">
+                          <span className="flex size-5 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+                            {index + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={item.subject}
+                            onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
+                            placeholder="Subject Name (e.g. Pharmaceutics-III)"
+                            className="flex-1 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-semibold dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          />
+                          <select
+                            value={item.semester || "Sem-3"}
+                            onChange={(e) => handleUpdatePaperItem(index, { semester: e.target.value })}
+                            className="w-24 rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                          >
+                            <option value="Sem-1">Sem-1</option>
+                            <option value="Sem-2">Sem-2</option>
+                            <option value="Sem-3">Sem-3</option>
+                            <option value="Sem-4">Sem-4</option>
+                            <option value="Sem-5">Sem-5</option>
+                            <option value="Sem-6">Sem-6</option>
+                            <option value="Sem-7">Sem-7</option>
+                            <option value="Sem-8">Sem-8</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-3 self-end sm:self-center">
+                          <div className="text-right">
+                            <span className="text-[9px] text-gray-500 uppercase block leading-none">Subtotal</span>
+                            <span className="text-xs font-bold text-indigo-700 dark:text-indigo-400">
+                              ₹ {rowTotal.toLocaleString()}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePaperItem(index)}
+                            title="Remove this subject"
+                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
+                            disabled={paperItems.length <= 1 && !item.subject && !thCount && !tCount && !prCount && !orCount && !projOrCount && !mCount}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 7 Work Fields: Theory, TW, Practical, Oral, Project Oral, M.E. Remun, TT */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3 text-xs">
+                        {/* Theory */}
+                        <div className="rounded-lg border border-blue-200 bg-white p-2.5 dark:border-blue-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-blue-900 dark:text-blue-300">
+                            <span className="whitespace-nowrap">Theory Books</span>
+                            <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">@ ₹{thRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={thCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { theoryCount: val, count: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Term Work (TW) */}
+                        <div className="rounded-lg border border-amber-200 bg-white p-2.5 dark:border-amber-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                            <span className="whitespace-nowrap">Term Work (TW)</span>
+                            <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">@ ₹{tRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={tCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { twCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Practical Exam */}
+                        <div className="rounded-lg border border-emerald-200 bg-white p-2.5 dark:border-emerald-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-emerald-900 dark:text-emerald-300">
+                            <span className="whitespace-nowrap">Practical Exam</span>
+                            <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">@ ₹{prRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={prCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { practicalCount: val, owpCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Oral Exam */}
+                        <div className="rounded-lg border border-teal-200 bg-white p-2.5 dark:border-teal-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-teal-900 dark:text-teal-300">
+                            <span className="whitespace-nowrap">Oral Exam</span>
+                            <span className="text-[10px] font-medium text-teal-600 dark:text-teal-400 whitespace-nowrap">@ ₹{orRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={orCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { oralCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Project Oral */}
+                        <div className="rounded-lg border border-rose-200 bg-white p-2.5 dark:border-rose-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-rose-900 dark:text-rose-300">
+                            <span className="whitespace-nowrap">Project Oral</span>
+                            <span className="text-[10px] font-medium text-rose-600 dark:text-rose-400 whitespace-nowrap">@ ₹{projOrRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={projOrCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { projectOralCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Remuneration for M.E. */}
+                        <div className="rounded-lg border border-fuchsia-200 bg-white p-2.5 dark:border-fuchsia-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-fuchsia-900 dark:text-fuchsia-300">
+                            <span className="whitespace-nowrap">Remun for M.E.</span>
+                            <span className="text-[10px] font-medium text-fuchsia-600 dark:text-fuchsia-400 whitespace-nowrap">@ ₹{mRate}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={mCount || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { meCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+
+                        {/* Term Test (IA) */}
+                        <div className="rounded-lg border border-purple-200 bg-white p-2.5 dark:border-purple-900/50 dark:bg-gray-800 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-purple-900 dark:text-purple-300">
+                            <span className="whitespace-nowrap">Term Test (IA)</span>
+                            <span className="text-[10px] font-medium text-purple-600 dark:text-purple-400 whitespace-nowrap">@ ₹{ttR}</span>
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            value={ttC || ""}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value) || 0);
+                              handleUpdatePaperItem(index, { ttCount: val });
+                            }}
+                            placeholder="0"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Summary */}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-indigo-50/70 dark:bg-indigo-950/40 px-3 py-1.5 text-[11px] text-indigo-900 dark:text-indigo-200 border border-indigo-100 dark:border-indigo-900/40">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                  <span>Subjects: <b>{paperItems.filter((i) => i.subject || i.count > 0 || i.theoryCount || i.twCount || i.practicalCount || i.oralCount || i.projectOralCount || i.meCount).length || 1}</b></span>
+                  <span>• Theory: <b>{totalPaperCount}</b></span>
+                  {!isModerator && (
+                    <>
+                      <span>• TW: <b>{totalTwCount}</b></span>
+                      <span>• Practical: <b>{totalPracticalCount}</b></span>
+                      <span>• Oral: <b>{totalOralCount}</b></span>
+                      {totalProjectOralCount > 0 && <span>• Proj Oral: <b>{totalProjectOralCount}</b></span>}
+                      {totalMeCount > 0 && <span>• M.E.: <b>{totalMeCount}</b></span>}
+                      {totalTtCount > 0 && <span>• Test: <b>{totalTtCount}</b></span>}
+                    </>
+                  )}
+                </div>
+                <span className="font-bold text-indigo-700 dark:text-indigo-300 text-xs">
+                  Evaluation Total: ₹ {totalSubjectsAmount.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {/* Other Sanctioned Expenses */}
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400">
+                  Other Expenses (₹):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={otherAmount}
+                  onChange={(e) => setOtherAmount(Math.max(0, parseInt(e.target.value) || 0))}
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400">
+                  Expense Description:
+                </label>
+                <input
+                  type="text"
+                  value={otherDescription}
+                  onChange={(e) => setOtherDescription(e.target.value)}
+                  placeholder="Sanctioned conveyance, refreshments, etc."
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* SECTION 3: BANK ACCOUNT VERIFICATION */}
+          <div className="rounded-xl border border-gray-200 bg-gray-50/60 p-4 dark:border-gray-800 dark:bg-gray-800/40">
+            <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+              <Building2 className="size-4 text-purple-600 dark:text-purple-400" />
+              <span>3. Staff Bank Account Details</span>
+            </h3>
+
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400">
+                  Bank Account Number:
+                </label>
+                <input
+                  type="text"
+                  value={bankAccNo}
+                  onChange={(e) => setBankAccNo(e.target.value)}
+                  placeholder="Account Number"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono font-semibold dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400">
+                  Bank Name & Branch:
+                </label>
+                <input
+                  type="text"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  placeholder="Bank Name"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400">
+                  IFSC Code:
+                </label>
+                <input
+                  type="text"
+                  value={ifscCode}
+                  onChange={(e) => setIfscCode(e.target.value)}
+                  placeholder="IFSC Code"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono dark:border-gray-700 dark:bg-gray-800"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* SECTION 5: ADMIN REMARKS */}
+          <div>
+            <label className="block font-semibold text-gray-700 dark:text-gray-300">
+              Admin Remarks / Office Audit Notes:
+            </label>
+            <input
+              type="text"
+              value={adminRemarks}
+              onChange={(e) => setAdminRemarks(e.target.value)}
+              placeholder="e.g. Verified with Exam Attendance Register. Duties approved."
+              className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500 dark:border-gray-700 dark:bg-gray-800"
+            />
+          </div>
+
+          {/* LIVE TOTAL SUMMARY CARD */}
+          <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50 to-blue-50 p-4 dark:border-indigo-900/50 dark:from-indigo-950/40 dark:to-blue-950/40 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                Total Remuneration Sanctioned
+              </span>
+              <div className="text-2xl font-black text-indigo-950 dark:text-white">
+                ₹ {calculatedTotal.toLocaleString()}
+              </div>
+              <div className="text-[11px] italic text-indigo-600 dark:text-indigo-400">{words}</div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSave}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300"
+              >
+                <Save className="size-3.5" />
+                <span>{isManualEntry ? "Save Claim as Submitted" : "Save Changes"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleApproveClick}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700"
+              >
+                <CheckCircle2 className="size-4" />
+                <span>{isApproved ? "Re-Approve & Save Bill" : "Approve & Generate Bill"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3 dark:border-gray-800">
+          <div className="text-xs text-gray-500">
+            Link Token: <code className="font-mono text-gray-700 dark:text-gray-300">{claim.token}</code>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-gray-300 bg-white px-4 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

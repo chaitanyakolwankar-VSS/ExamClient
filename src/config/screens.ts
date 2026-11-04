@@ -18,6 +18,7 @@ export type ScreenModule =
   | "Admin"
   | "Academic Master"
   | "Students Admin"
+  | "Staff Admin"
   | "Conduct Exam"
   | "Marks Entry"
   | "Reports";
@@ -128,6 +129,35 @@ export const SCREENS: Screen[] = [
   },
 
   {
+    key: "staffMaster",
+    label: "Staff Master",
+    module: "Staff Admin",
+    path: "/Staff/StaffMaster",
+    aliases: ["Staff Masters", "Staff"],
+  },
+  {
+    key: "supervisionLetters",
+    label: "Supervision Letters",
+    module: "Staff Admin",
+    path: "/Staff/SupervisionLetters",
+    extraPaths: ["/Staff/DutyChart"],
+    aliases: ["Duty Chart", "Supervision Letter", "Duty Charts"],
+  },
+  {
+    key: "examinerLetters",
+    label: "Examiner Letters",
+    module: "Staff Admin",
+    path: "/Staff/ExaminerLetters",
+    aliases: ["Examiner Letter", "Appointment Letters", "Moderator Letters"],
+  },
+  {
+    key: "Billing",
+    label: "Billing",
+    module: "Staff Admin",
+    path: "/Staff/Billing",
+    aliases: ["Billing"],
+  },
+  {
     key: "regularExam",
     label: "Regular Exam",
     module: "Conduct Exam",
@@ -215,11 +245,18 @@ export const SCREENS: Screen[] = [
     aliases: ["Statistical Report"],
   },
   {
-    key: "ResolutionReport",
+    key: "resolutionReport",
     label: "Resolution Report",
     module: "Reports",
     path: "/Staff/ResolutionReport",
     aliases: ["Resolution Reports"],
+  },
+  {
+    key: "attendenceReport",
+    label: "Attendance Report",
+    module: "Reports",
+    path: "/Staff/AttendenceReport",
+    aliases: ["Attendence Report"],
   },
 ];
 
@@ -228,6 +265,7 @@ export const MODULE_ORDER: ScreenModule[] = [
   "Admin",
   "Academic Master",
   "Students Admin",
+  "Staff Admin",
   "Conduct Exam",
   "Marks Entry",
   "Reports",

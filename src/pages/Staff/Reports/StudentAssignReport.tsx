@@ -61,24 +61,15 @@ const StudentAssignReport = () => {
 
   const [courseId, setCourseId] = useState("");
   const courses = useCourses();
-  const courseOptions = useMemo(
-    () => toCourseOptions(courses.data),
-    [courses.data],
-  );
+  const courseOptions = useMemo(() => toCourseOptions(courses.data), [courses.data]);
 
   const [pattern, setPattern] = useState("");
   const patterns = usePatterns();
-  const patternOptions = useMemo(
-    () => toPatternOptions(patterns.data),
-    [patterns.data],
-  );
+  const patternOptions = useMemo(() => toPatternOptions(patterns.data), [patterns.data]);
 
   const [semester, setSemester] = useState("");
   const semesters = useSemesters();
-  const semesterOptions = useMemo(
-    () => toSemesterOptions(semesters.data),
-    [semesters.data],
-  );
+  const semesterOptions = useMemo(() => toSemesterOptions(semesters.data), [semesters.data]);
 
   // Regular exams of the course for the selected academic year.
   const [Exam, setExam] = useState("");
@@ -86,30 +77,18 @@ const StudentAssignReport = () => {
   const ExamOptions = useMemo(() => toExamOptions(exams.data), [exams.data]);
 
   // Report Data
-  const [assignData, setAssignData] = useState<StudentAssignReportResponse[]>(
-    [],
-  );
-  const [creditRawData, setCreditRawData] = useState<
-    StudentCreditReportResponse[]
-  >([]);
+  const [assignData, setAssignData] = useState<StudentAssignReportResponse[]>([]);
+  const [creditRawData, setCreditRawData] = useState<StudentCreditReportResponse[]>([]);
   const [activeReport, setActiveReport] = useState<ReportType>("assign");
   const [creditSearchQuery, setCreditSearchQuery] = useState("");
   const [tableKey, setTableKey] = useState(0);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    fetchCourses();
-  }, []);
-
-  useEffect(() => {
-    setPattern("");
-    // setPatternOptions([]);
-    setSemester("");
-    setExam("");
-    // setExamOptions([]);
-
-    if (courseId) {
-      fetchPatterns(courseId);
+    if (!courseId) {
+      setPattern("");
+      setSemester("");
+      setExam("");
     }
   }, [courseId]);
 
@@ -124,59 +103,6 @@ const StudentAssignReport = () => {
     setCreditRawData([]);
     setCreditSearchQuery("");
   }, [courseId, pattern, semester, Exam]);
-
-  const fetchCourses = async () => {
-    try {
-      // const data: CourseApiResponse[] = await CourseService.getCourse();
-      // setCourseOptions(
-      //   data.map((c) => ({
-      //     value: c.courseid,
-      //     label: c.coursename,
-      //   })),
-      // );
-    } catch (error) {
-      console.error("Failed to fetch courses", error);
-    }
-  };
-
-  const fetchPatterns = async (cId: string) => {
-    try {
-      // const data: PatternApiResponse[] = await PatternService.getpattern();
-      // setPatternOptions(
-      //   data.map((p) => ({
-      //     value: p.patternName,
-      //     label: p.patternName,
-      //   })),
-      // );
-    } catch (error) {
-      console.error("Failed to fetch patterns", error);
-    }
-  };
-
-  const fetchexam = async () => {
-    try {
-      const ayid = localStorage.getItem("AYID");
-      if (!ayid) {
-        return Swal.fire("Error", "Academic Year is missing", "error");
-      }
-
-      // const parameter: ExamApiRequest = {
-      //   Courseid: courseId,
-      //   Ayid: ayid,
-      // };
-      // const data: ExamApiResponse[] =
-      //   await RegularExamService.getExam(parameter);
-
-      // setExamOptions(
-      //   data.map((e) => ({
-      //     value: e.examId,
-      //     label: e.examname,
-      //   })),
-      // );
-    } catch (error) {
-      console.error("Failed to fetch exam", error);
-    }
-  };
 
   const loadReport = async (type: ReportType) => {
     if (!courseId || !pattern || !semester || !Exam) {
@@ -201,11 +127,7 @@ const StudentAssignReport = () => {
         setTableKey((k) => k + 1);
 
         if (!data || data.length === 0) {
-          Swal.fire(
-            "No Data",
-            "No records found for the selected filters",
-            "info",
-          );
+          Swal.fire("No Data", "No records found for the selected filters", "info");
         }
       } else {
         const data = await StudentAssignRptService.getCreditReport(payload);
@@ -216,11 +138,7 @@ const StudentAssignReport = () => {
         setTableKey((k) => k + 1);
 
         if (rows.length === 0) {
-          Swal.fire(
-            "No Data",
-            "No records found for the selected filters",
-            "info",
-          );
+          Swal.fire("No Data", "No records found for the selected filters", "info");
         }
       }
     } catch (error) {
@@ -266,8 +184,7 @@ const StudentAssignReport = () => {
         prevSubject = undefined;
       }
       if (!subjectOrder.includes(subj)) {
-        const at =
-          prevSubject === undefined ? 0 : subjectOrder.indexOf(prevSubject) + 1;
+        const at = prevSubject === undefined ? 0 : subjectOrder.indexOf(prevSubject) + 1;
         subjectOrder.splice(at, 0, subj);
       }
       prevSubject = subj;
@@ -337,7 +254,7 @@ const StudentAssignReport = () => {
       (r) =>
         (r.studentID || "").toLowerCase().includes(q) ||
         (r.name || "").toLowerCase().includes(q) ||
-        (r.seatNo || "").toLowerCase().includes(q),
+        (r.seatNo || "").toLowerCase().includes(q)
     );
   }, [pivotedCreditRows, creditSearchQuery]);
 
@@ -350,39 +267,28 @@ const StudentAssignReport = () => {
         return Swal.fire("No Data", "There is no data to download", "info");
       }
 
-      // const workbook = new ExcelJS.Workbook();
-      // const worksheet = workbook.addWorksheet("Student Assign Report");
-      // worksheet.columns = [
-      //   { header: "Seat No.", key: "seatNo", width: 14 },
-      //   { header: "Student ID", key: "studentID", width: 16 },
-      //   { header: "Student Name", key: "name", width: 30 },
-      //   { header: "Subject Code", key: "subjectCode", width: 16 },
-      //   { header: "Subject Name", key: "subjectName", width: 45 },
-      // ];
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet("Student Assign Report");
+      worksheet.columns = [
+        { header: "Seat No.", key: "seatNo", width: 14 },
+        { header: "Student ID", key: "studentID", width: 16 },
+        { header: "Student Name", key: "name", width: 30 },
+        { header: "Subject Code", key: "subjectCode", width: 16 },
+        { header: "Subject Name", key: "subjectName", width: 45 },
+      ];
+      worksheet.addRows(assignData);
 
-      // const workbook = XLSX.utils.book_new();
-      // XLSX.utils.book_append_sheet(
-      //   workbook,
-      //   worksheet,
-      //   "Student Assign Report",
-      // );
+      const fileName = `StudentAssignReport_${courseName}_${pattern}_${semester}.xlsx`
+        .replace(/[\\/:*?"<>|]/g, "")
+        .replace(/\s+/g, "_");
 
-      const fileName =
-        `StudentAssignReport_${courseName}_${pattern}_${semester}.xlsx`
-          .replace(/[\\/:*?"<>|]/g, "")
-          .replace(/\s+/g, "_");
-
-      // saveAs(new Blob([await workbook.xlsx.writeBuffer()]), fileName);
+      saveAs(new Blob([await workbook.xlsx.writeBuffer()]), fileName);
     } else {
       const dataToExport =
         filteredCreditRows.length > 0 ? filteredCreditRows : pivotedCreditRows;
 
       if (dataToExport.length === 0) {
-        return Swal.fire(
-          "No Data",
-          "There is no credit data to download",
-          "info",
-        );
+        return Swal.fire("No Data", "There is no credit data to download", "info");
       }
 
       const workbook = new ExcelJS.Workbook();
@@ -471,17 +377,8 @@ const StudentAssignReport = () => {
         const r = worksheet.getRow(rowIdx);
         r.height = 24;
         r.eachCell({ includeEmpty: true }, (cell) => {
-          cell.font = {
-            bold: true,
-            name: "Calibri",
-            size: 11,
-            color: { argb: "FF1F2937" },
-          };
-          cell.alignment = {
-            vertical: "middle",
-            horizontal: "center",
-            wrapText: true,
-          };
+          cell.font = { bold: true, name: "Calibri", size: 11, color: { argb: "FF1F2937" } };
+          cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
           cell.fill = {
             type: "pattern",
             pattern: "solid",
@@ -520,7 +417,7 @@ const StudentAssignReport = () => {
         new Blob([buffer]),
         `StudentCreditReport_${courseName}_${pattern}_${semester}.xlsx`
           .replace(/[\\/:*?"<>|]/g, "")
-          .replace(/\s+/g, "_"),
+          .replace(/\s+/g, "_")
       );
     }
   };
@@ -539,13 +436,7 @@ const StudentAssignReport = () => {
           onChange={(value) => {
             setCourseId(value);
             setPattern("");
-            // setPatternOptions([]);
-            setSemester("");
             setExam("");
-            // setExamOptions([]);
-            setAssignData([]);
-            setCreditRawData([]);
-            setCreditSearchQuery("");
           }}
         />
         {courseId && (
@@ -557,11 +448,6 @@ const StudentAssignReport = () => {
               setPattern(value);
               setSemester("");
               setExam("");
-              // setExamOptions([]);
-
-              setAssignData([]);
-              setCreditRawData([]);
-              setCreditSearchQuery("");
             }}
           />
         )}
@@ -573,8 +459,6 @@ const StudentAssignReport = () => {
             value={semester}
             onChange={(value) => {
               setSemester(value);
-              setExam("");
-              // setExamOptions([]);
             }}
           />
         )}
@@ -604,9 +488,7 @@ const StudentAssignReport = () => {
             onClick={() => loadReport("credit")}
             disabled={loading}
           >
-            {loading && activeReport === "credit"
-              ? "Loading..."
-              : "Get Credit Data"}
+            {loading && activeReport === "credit" ? "Loading..." : "Get Credit Data"}
           </Button>
 
           {hasData && (
@@ -624,13 +506,7 @@ const StudentAssignReport = () => {
             key={`assign-${tableKey}`}
             data={assignData}
             columns={assignColumns}
-            searchKeys={[
-              "seatNo",
-              "studentID",
-              "name",
-              "subjectCode",
-              "subjectName",
-            ]}
+            searchKeys={["seatNo", "studentID", "name", "subjectCode", "subjectName"]}
             pageSizeOptions={[10, 25, 50, 100]}
             stickyHeader
           />
@@ -653,8 +529,7 @@ const StudentAssignReport = () => {
               <Search className="absolute left-3 top-2.5 size-4 text-gray-400 dark:text-gray-500" />
             </div>
             <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-              Showing {filteredCreditRows.length} of {pivotedCreditRows.length}{" "}
-              students
+              Showing {filteredCreditRows.length} of {pivotedCreditRows.length} students
             </span>
           </div>
 
@@ -704,7 +579,7 @@ const StudentAssignReport = () => {
                       >
                         {h.headType ? `${h.headType} - ${h.head}` : h.head}
                       </th>
-                    )),
+                    ))
                   )}
                 </tr>
 
@@ -724,7 +599,7 @@ const StudentAssignReport = () => {
                       >
                         Pass
                       </th>,
-                    ]),
+                    ])
                   )}
                 </tr>
               </thead>
@@ -745,10 +620,7 @@ const StudentAssignReport = () => {
                       {row.name || "-"}
                     </td>
                     {creditHeads.map((ch) => {
-                      const cell = row.credits[ch.key] || {
-                        out: "-",
-                        pass: "-",
-                      };
+                      const cell = row.credits[ch.key] || { out: "-", pass: "-" };
                       return (
                         <React.Fragment key={ch.key}>
                           <td className="px-3 py-2 border border-gray-200 dark:border-gray-800 whitespace-nowrap">

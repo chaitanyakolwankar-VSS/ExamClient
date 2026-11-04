@@ -10,7 +10,7 @@ import PlatformLayout from "./layouts/Platform/Layout";
 import { ScrollToTop } from "./components/common/ScrollToTop";
 import TopLoader from "./components/common/TopLoader";
 import PageFallback from "./components/common/PageFallback";
-import ResolutionReport from "./pages/Staff/Reports/ResolutionReport.tsx";
+import Billing from "./pages/Staff/Staff Admin/Billing.tsx";
 
 // Pages load on first visit (their own chunks), so the sign-in page does not wait for the whole app.
 const NotFound = lazy(() => import("./pages/OtherPage/NotFound"));
@@ -87,6 +87,19 @@ const StudentAssignReport = lazy(
 const ATKTCommulativeReport = lazy(
   () => import("./pages/Staff/Reports/ATKTCommulativeReport.tsx"),
 );
+const ResolutionReport = lazy(
+  () => import("./pages/Staff/Reports/ResolutionReport.tsx"),
+);
+const AttendenceReport = lazy(
+  () => import("./pages/Staff/Reports/AttendenceReport.tsx"),
+);
+const StaffMaster = lazy(
+  () => import("./pages/Staff/Staff Admin/StaffMaster.tsx"),
+);
+const DutyChart = lazy(() => import("./pages/Staff/Staff Admin/DutyChart.tsx"));
+const ExaminerLetters = lazy(
+  () => import("./pages/Staff/Staff Admin/ExaminerLetters.tsx"),
+);
 // Student site: reached from an emailed link, no staff sign-in.
 const ForgotPassword = lazy(
   () => import("./pages/AuthPages/ForgotPassword.tsx"),
@@ -97,6 +110,12 @@ const StudentPortal = lazy(
 const StudentLinkEntry = lazy(() =>
   import("./pages/StudentSite/StudentPortal.tsx").then((m) => ({
     default: m.StudentLinkEntry,
+  })),
+);
+const StaffPortal = lazy(() => import("./pages/StaffSite/StaffPortal.tsx"));
+const StaffLinkEntry = lazy(() =>
+  import("./pages/StaffSite/StaffPortal.tsx").then((m) => ({
+    default: m.StaffLinkEntry,
   })),
 );
 
@@ -152,6 +171,11 @@ export default function App() {
                     element={<OverallMarksEntry />}
                   />
                   <Route path="Student_master" element={<StudentMaster />} />
+                  <Route path="StaffMaster" element={<StaffMaster />} />
+                  <Route path="DutyChart" element={<DutyChart />} />
+                  <Route path="SupervisionLetters" element={<DutyChart />} />
+                  <Route path="ExaminerLetters" element={<ExaminerLetters />} />
+                  <Route path="Billing" element={<Billing />} />
                   <Route path="RegularExam" element={<RegularExam />} />
                   <Route path="AtktRevalExam" element={<AtktRevalExam />} />
                   <Route
@@ -191,6 +215,10 @@ export default function App() {
                     path="ResolutionReport"
                     element={<ResolutionReport />}
                   />
+                  <Route
+                    path="AttendenceReport"
+                    element={<AttendenceReport />}
+                  />
                   {/* Add future staff pages here: /staff/exams, /staff/students */}
                 </Route>
                 <Route path="/hallticket" element={<HallTicketPage />} />
@@ -205,6 +233,9 @@ export default function App() {
             <Route path="/s" element={<StudentLinkEntry />} />
             <Route path="/s/:token" element={<StudentLinkEntry />} />
             <Route path="/student" element={<StudentPortal />} />
+            {/* STAFF LETTERS SITE: an emailed link (/t#<token>) and a 6-digit code; its own session, no staff sign-in */}
+            <Route path="/t" element={<StaffLinkEntry />} />
+            <Route path="/staff-letters" element={<StaffPortal />} />
 
             {/* AUTHENTICATION (Shared) */}
             <Route path="/signin" element={<SignIn />} />
