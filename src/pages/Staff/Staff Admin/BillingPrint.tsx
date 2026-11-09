@@ -5,6 +5,8 @@ export interface CollegePrintInfo {
   trustName?: string;
   address?: string;
   code?: string;
+  bannerUrl?: string;
+  bannerDataUrl?: string;
 }
 
 const escapeHtml = (str: unknown): string =>
@@ -133,6 +135,18 @@ const PRINT_CSS = `
     border-bottom: 2px solid #000;
     padding-bottom: 5px;
     margin-bottom: 8px;
+  }
+  .college-banner-wrap {
+    width: 100%;
+    text-align: center;
+    padding: 0 0 2px 0;
+  }
+  .college-banner-img {
+    max-width: 100%;
+    max-height: 28mm;
+    height: auto;
+    object-fit: contain;
+    display: inline-block;
   }
   .college-trust {
     font-size: 13px;
@@ -315,9 +329,9 @@ const PRINT_CSS = `
  * Builds the HTML content for one Staff Bill sheet (strictly single page).
  */
 function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): string {
-  const trustName = college.trustName || "Vishnu Waman Thakur Charitable Trust's";
-  const collegeName = college.name || "VIVA Institute of Technology";
-  const address = college.address || "Shirgaon, Kumbharpada, Virar (East), Dist. Palghar - 401305";
+  const trustName = college.trustName || "";
+  const collegeName = college.name || "";
+  const address = college.address || "";
 
   // Build rows for assessment
   const hasAssess = bill.assessmentItems && bill.assessmentItems.length > 0;
@@ -449,11 +463,16 @@ function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): strin
 
   return `
     <div class="single-sheet">
-      <!-- College Header -->
+      <!-- College Header / Banner -->
       <div class="college-header">
-        <div class="college-trust">${escapeHtml(trustName)}</div>
-        <div class="college-name">${escapeHtml(collegeName)}</div>
-        <div class="college-address">${escapeHtml(address)}</div>
+        ${college.bannerDataUrl || college.bannerUrl
+          ? `<div class="college-banner-wrap"><img src="${escapeHtml(college.bannerDataUrl || college.bannerUrl)}" alt="${escapeHtml(collegeName || "College Banner")}" class="college-banner-img" /></div>`
+          : `
+            ${trustName ? `<div class="college-trust">${escapeHtml(trustName)}</div>` : ""}
+            ${collegeName ? `<div class="college-name">${escapeHtml(collegeName)}</div>` : ""}
+            ${address ? `<div class="college-address">${escapeHtml(address)}</div>` : ""}
+          `
+        }
       </div>
 
       <!-- Bill Title -->
@@ -682,9 +701,9 @@ function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): strin
  * Builds the HTML content for one Moderator Bill sheet (strictly single page).
  */
 function renderModeratorBillSheet(bill: ModeratorBill, college: CollegePrintInfo): string {
-  const trustName = college.trustName || "Vishnu Waman Thakur Charitable Trust's";
-  const collegeName = college.name || "VIVA Institute of Technology";
-  const address = college.address || "Shirgaon, Kumbharpada, Virar (East), Dist. Palghar - 401305";
+  const trustName = college.trustName || "";
+  const collegeName = college.name || "";
+  const address = college.address || "";
 
   // 1. Moderation items
   const modRows = bill.moderationItems
@@ -752,11 +771,16 @@ function renderModeratorBillSheet(bill: ModeratorBill, college: CollegePrintInfo
 
   return `
     <div class="single-sheet">
-      <!-- College Header -->
+      <!-- College Header / Banner -->
       <div class="college-header">
-        <div class="college-trust">${escapeHtml(trustName)}</div>
-        <div class="college-name">${escapeHtml(collegeName)}</div>
-        <div class="college-address">${escapeHtml(address)}</div>
+        ${college.bannerDataUrl || college.bannerUrl
+          ? `<div class="college-banner-wrap"><img src="${escapeHtml(college.bannerDataUrl || college.bannerUrl)}" alt="${escapeHtml(collegeName || "College Banner")}" class="college-banner-img" /></div>`
+          : `
+            ${trustName ? `<div class="college-trust">${escapeHtml(trustName)}</div>` : ""}
+            ${collegeName ? `<div class="college-name">${escapeHtml(collegeName)}</div>` : ""}
+            ${address ? `<div class="college-address">${escapeHtml(address)}</div>` : ""}
+          `
+        }
       </div>
 
       <!-- Bill Title -->

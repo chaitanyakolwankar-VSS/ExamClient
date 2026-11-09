@@ -51,9 +51,17 @@ export const Modal: React.FC<ModalProps> = ({
   const modalContent = (
     <div
       className="fixed inset-0 z-99999 flex items-start justify-center overflow-y-auto pt-20"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 999999,
+        backgroundColor: "rgba(15, 23, 42, 0.75)",
+        backdropFilter: "blur(4px)",
+        WebkitBackdropFilter: "blur(4px)",
+      }}
       onClick={onClose}
     >
-      <div className="absolute inset-0 h-full w-full bg-black/60"></div>
+      <div className="absolute inset-0 h-full w-full pointer-events-none"></div>
       <div
         ref={modalRef}
         className={contentClasses}

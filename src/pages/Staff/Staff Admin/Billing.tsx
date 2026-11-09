@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import Swal from "sweetalert2";
 import {
   AlertCircle,
+  Ban,
   Building2,
-  Calendar,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -28,7 +29,6 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Sliders,
   Sparkles,
   Square,
   Trash2,
@@ -54,12 +54,14 @@ import type {
   AppointmentData,
 } from "../../../services/StaffLetterService";
 import collegedetailService from "../../../services/collegedetailService";
+import apiClient from "../../../api/Client";
 
 import {
   BillingService,
   DEFAULT_BILLING_RATES,
   DEFAULT_PRICE_SETS,
   numberToWords,
+  ensureValidGuid,
 } from "../../../services/BillingService";
 import type {
   BillingPriceSet,
@@ -80,6 +82,12 @@ import type { UnifiedBillPrintItem } from "./BillingPrint";
 import BillingClaimReviewModal from "./BillingClaimReviewModal";
 import BillingClaimPdfModal from "./BillingClaimPdfModal";
 import BillingRatesModal from "./BillingRatesModal";
+import DataTable from "../../../components/ui/table/DataTable";
+
+const getClaimPortalAppUrl = () =>
+  new URL(import.meta.env.BASE_URL, window.location.origin)
+    .toString()
+    .replace(/\/$/, "");
 
 const SEMESTERS = [
   "Sem-1",
@@ -184,8 +192,6 @@ export interface UnifiedBillingRow {
   claimSentAt?: string;
   claimSubmittedAt?: string;
   claimApprovedAt?: string;
-  leaveDays?: number;
-  leaveDatesAndReason?: string;
   bankName?: string;
   ifscCode?: string;
   adminRemarks?: string;
@@ -194,6 +200,7 @@ export interface UnifiedBillingRow {
   priceSetId?: string;
   priceSetName?: string;
   showPricingToStaff?: boolean; // When true: staff sees rates and multiple totals; When false: staff only enters days & duties
+  total?: number;
 }
 
 export default function Billing() {
@@ -206,20 +213,22 @@ export default function Billing() {
     trustName?: string;
     address?: string;
     code?: string;
+    bannerUrl?: string;
+    bannerDataUrl?: string;
   }>({
-    name: "VIVA Institute of Technology",
-    trustName: "Vishnu Waman Thakur Charitable Trust's",
-    address: "Shirgaon, Kumbharpada, Virar (East), Dist. Palghar - 401305",
+    name: "",
+    trustName: "",
+    address: "",
   });
 
   // Session & Controls
   const [exams, setExams] = useState<ExamGroup[]>([]);
   const [selectedExamId, setSelectedExamId] = useState("");
-  const [examTitle, setExamTitle] = useState("Semester Examination - Winter 2026");
+  const [examTitle, setExamTitle] = useState("");
   const [dutyCharts, setDutyCharts] = useState<DutyChartSummary[]>([]);
   const [selectedChartId, setSelectedChartId] = useState("");
   const [billDate, setBillDate] = useState(today());
-  const [preparedBy, setPreparedBy] = useState(user?.name || "Exam Office");
+  const preparedBy = user?.name || "Admin";
 
   // Raw master data
   const [staffMaster, setStaffMaster] = useState<Staff[]>([]);
@@ -229,7 +238,7 @@ export default function Billing() {
   const [billingRows, setBillingRows] = useState<UnifiedBillingRow[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilterPill, setActiveFilterPill] = useState<
-    "assigned" | "submitted" | "approved" | "pending_mail" | "all" | "supervisor" | "examiner" | "moderator" | "external" | "saved" | "unsaved"
+    "assigned" | "submitted" | "approved" | "pending_mail" | "stopped" | "all"
   >("assigned");
 
   // Loading indicator for supervision letter sync
@@ -242,7 +251,7 @@ export default function Billing() {
   const [sendingEmailToken, setSendingEmailToken] = useState<string | null>(null);
   const [isSendingBatchEmail, setIsSendingBatchEmail] = useState(false);
   const [sentLinksList, setSentLinksList] = useState<
-    Array<{ staffId: string; name: string; email: string; link: string; token: string }>
+    Array<{ staffId: string; name: string; email: string; link: string; token: string; claimId?: string; roleType?: string; sessionName?: string; dutyChartId?: string }>
   >([]);
 
   // Remuneration Price Sets (Multiple Rate Profiles & Faculty Visibility Toggle)
@@ -270,26 +279,6 @@ export default function Billing() {
   const [showRatesModal, setShowRatesModal] = useState(false);
   const [showPriceSetDropdown, setShowPriceSetDropdown] = useState(false);
 
-  // Quick Preset dropdown & modals
-  const [showBulkPresets, setShowBulkPresets] = useState(false);
-  const [showAddPersonModal, setShowAddPersonModal] = useState(false);
-  const [newPersonForm, setNewPersonForm] = useState({
-    name: "",
-    email: "",
-    roleType: "supervisor" as BillRoleType,
-    department: "Pharmaceutics",
-    designation: "Assistant Professor",
-    employeeCode: "",
-    collegeName: "",
-    city: "",
-    bankAccNo: "",
-    phone: "",
-    travelDays: 1,
-    travelDates: "",
-    capDays: 1,
-    paperCount: 30,
-  });
-
   // ==========================================
   // INITIAL DATA & COLLEGE DETAILS
   // ==========================================
@@ -299,19 +288,63 @@ export default function Billing() {
       .getCollege()
       .then((c) => {
         if (c) {
-          setCollegeInfo({
-            name: c.name || "VIVA Institute of Technology",
-            address: c.address || "Shirgaon, Kumbharpada, Virar (East), Dist. Palghar",
+          const info = {
+            name: c.name || "",
+            address: c.address || "",
             code: c.collegeCode,
-          });
+            bannerUrl: c.bannerUrl || "",
+            bannerDataUrl: "",
+          };
+          setCollegeInfo(info);
+
+          const path = c.bannerUrl?.trim();
+          if (path) {
+            if (/^(data:|blob:|https?:\/\/)/i.test(path)) {
+              setCollegeInfo((prev) => ({ ...prev, bannerDataUrl: path }));
+            } else {
+              apiClient
+                .get<Blob>("/Files", {
+                  params: { path },
+                  responseType: "blob",
+                })
+                .then((res) => {
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === "string") {
+                      setCollegeInfo((prev) => ({
+                        ...prev,
+                        bannerDataUrl: reader.result as string,
+                      }));
+                    }
+                  };
+                  reader.readAsDataURL(res.data);
+                })
+                .catch((err) => {
+                  console.error("Failed to load college banner for billing printouts:", err);
+                });
+            }
+          }
         }
       })
       .catch(() => { });
+  }, []);
 
-    if (user?.name) {
-      setPreparedBy(user.name);
+  useEffect(() => {
+    if (showSendEmailModal) {
+      const origOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          setShowSendEmailModal(false);
+        }
+      };
+      window.addEventListener("keydown", handleKeyDown);
+      return () => {
+        document.body.style.overflow = origOverflow;
+        window.removeEventListener("keydown", handleKeyDown);
+      };
     }
-  }, [user]);
+  }, [showSendEmailModal]);
 
   // Load Staff Master, Exams, and Duty Charts when Academic Year changes
   useEffect(() => {
@@ -324,24 +357,17 @@ export default function Billing() {
       })
       .catch(() => { });
 
-    // Load exams
+    // Load exams (keep unselected initially per user requirement)
     StaffLetterService.exams(ayid)
       .then((res) => {
         setExams(res);
-        if (res.length > 0) {
-          setSelectedExamId(res[0].examId);
-          setExamTitle(res[0].title);
-        }
       })
       .catch(() => { });
 
-    // Load duty charts
+    // Load duty charts (keep unselected initially per user requirement)
     DutyChartService.list(ayid)
       .then((charts) => {
         setDutyCharts(charts);
-        if (charts.length > 0) {
-          setSelectedChartId(charts[0].id);
-        }
       })
       .catch(() => { });
   }, [ayid]);
@@ -351,7 +377,17 @@ export default function Billing() {
   // ==========================================
 
   const runSupervisionSync = useCallback(
-    async (targetChartId = selectedChartId, targetExamId = selectedExamId) => {
+    async (
+      targetChartId = selectedChartId,
+      targetExamId = selectedExamId,
+      isManualClick = false
+    ) => {
+      if (!targetChartId && !targetExamId) {
+        setBillingRows([]);
+        setCurrentChartDetail(null);
+        setIsSyncing(false);
+        return;
+      }
       setIsSyncing(true);
 
       try {
@@ -385,17 +421,61 @@ export default function Billing() {
         // 3. Existing saved bills & staff claim responses from storage and backend API
         const savedStaff = BillingService.getStaffBills();
         const savedMods = BillingService.getModeratorBills();
-        let sessionClaims = targetChartId ? BillingService.getStaffClaims(targetChartId) : [];
-        if (targetChartId) {
-          try {
-            const apiClaims = await BillingService.fetchClaimsFromApi(targetChartId);
-            if (apiClaims && apiClaims.length > 0) {
-              sessionClaims = apiClaims;
-            }
-          } catch (e) {
-            console.warn("Could not load claims from backend, using local storage", e);
+        let sessionClaims: StaffClaimResponse[] = [];
+        try {
+          // If a duty chart is selected, fetch claims for that duty chart, otherwise fetch all claims
+          const apiClaims = await BillingService.fetchClaimsFromApi(targetChartId || undefined);
+          if (apiClaims && apiClaims.length > 0) {
+            sessionClaims = apiClaims;
           }
+        } catch (e) {
+          console.warn("Could not load claims from backend, using local storage", e);
         }
+
+        // Also merge local storage claims so newly sent/updated claims are never lost
+        const localClaims = BillingService.getStaffClaims();
+        if (localClaims && localClaims.length > 0) {
+          localClaims.forEach((lc) => {
+            const idx = sessionClaims.findIndex(
+              (sc) =>
+                sc.id === lc.id ||
+                (sc.token && lc.token && sc.token === lc.token) ||
+                (sc.staffId && lc.staffId && sc.staffId.toLowerCase() === lc.staffId.toLowerCase())
+            );
+            if (idx >= 0) {
+              if (lc.status && lc.status !== "NOT_SENT" && sessionClaims[idx].status === "NOT_SENT") {
+                sessionClaims[idx] = { ...sessionClaims[idx], ...lc };
+              }
+            } else {
+              sessionClaims.push(lc);
+            }
+          });
+        }
+
+        // Robust matcher for claims: checks staffId (case-insensitive), email, and staffName
+        const findStaffClaim = (
+          staffId?: string,
+          staffName?: string,
+          email?: string
+        ): StaffClaimResponse | undefined => {
+          const sIdLower = (staffId || "").trim().toLowerCase();
+          const nameLower = (staffName || "").trim().toLowerCase();
+          const emailLower = (email || "").trim().toLowerCase();
+
+          if (sIdLower) {
+            const byId = sessionClaims.find((c) => (c.staffId || "").trim().toLowerCase() === sIdLower);
+            if (byId) return byId;
+          }
+          if (emailLower) {
+            const byEmail = sessionClaims.find((c) => (c.email || "").trim().toLowerCase() === emailLower);
+            if (byEmail) return byEmail;
+          }
+          if (nameLower) {
+            const byName = sessionClaims.find((c) => (c.staffName || "").trim().toLowerCase() === nameLower);
+            if (byName) return byName;
+          }
+          return undefined;
+        };
 
         // 4. Construct unified table rows
         const rows: UnifiedBillingRow[] = [];
@@ -510,15 +590,11 @@ export default function Billing() {
             srDays > 0 ||
             jrSessions > 0;
 
-          // Match staff claim response from storage
-          const existingClaim = sessionClaims.find(
-            (c) => c.staffId === staff.staffId
-          );
+          // Match staff claim response from storage / backend API
+          const existingClaim = findStaffClaim(staff.staffId, staff.name, staff.email);
 
           let displaySrDays = srDays;
           let displayJrSessions = jrSessions;
-          let displayLeaveDays = prevStaffBill?.leaveDays || 0;
-          let displayLeaveDetails = prevStaffBill?.leaveDatesAndReason || "";
           let displayBankAccNo =
             existingClaim?.bankAccNo || prevStaffBill?.bankAccNo || "";
           let displayBankName = existingClaim?.bankName || prevStaffBill?.bankName || "";
@@ -565,8 +641,6 @@ export default function Billing() {
           if (existingClaim) {
             claimStatus = existingClaim.status;
             claimToken = existingClaim.token;
-            displayLeaveDays = existingClaim.leaveDays || 0;
-            displayLeaveDetails = existingClaim.leaveDatesAndReason || "";
             displayAdminRemarks = existingClaim.adminRemarks || "";
 
             if (existingClaim.travelDays !== undefined) {
@@ -663,7 +737,7 @@ export default function Billing() {
             isAssignedInCurrentChart: isAssigned,
             collegeName: staff.isExternal
               ? staff.externalCollege || "Visiting College"
-              : collegeInfo.name || "VIVA Institute of Technology",
+              : collegeInfo.name || "Self College",
             city: staff.isExternal ? staff.externalCity || "" : "Virar",
             roleType: appointedRole,
             selected: false,
@@ -727,8 +801,6 @@ export default function Billing() {
             claimSentAt: existingClaim?.sentAt,
             claimSubmittedAt: existingClaim?.submittedAt,
             claimApprovedAt: existingClaim?.approvedAt,
-            leaveDays: displayLeaveDays,
-            leaveDatesAndReason: displayLeaveDetails,
             adminRemarks: displayAdminRemarks,
 
             priceSetId: existingClaim?.priceSetId || activePriceSet.id,
@@ -746,6 +818,7 @@ export default function Billing() {
             if (l.type === "MODERATOR" && !processedStaffIds.has(l.staffId)) {
               processedStaffIds.add(l.staffId);
               const subObj = appData?.subjects.find((s) => s.subjectId === l.subjectId);
+              const existingClaim = findStaffClaim(l.staffId, l.staffName);
 
               rows.push({
                 id: "ext-" + l.staffId,
@@ -754,10 +827,14 @@ export default function Billing() {
                 department: "External Moderator",
                 designation: "Visiting Faculty",
                 employeeCode: "EXT-MOD",
-                bankAccNo: "",
+                email: existingClaim?.email || "",
+                phone: existingClaim?.phone || "",
+                bankAccNo: existingClaim?.bankAccNo || "",
+                bankName: existingClaim?.bankName || "",
+                ifscCode: existingClaim?.ifscCode || "",
                 isExternal: true,
-                collegeName: "Visiting College of Engineering/Pharmacy",
-                city: "Mumbai",
+                collegeName: existingClaim?.visitingCollegeName || "Visiting College of Engineering/Pharmacy",
+                city: existingClaim?.city || "Mumbai",
                 roleType: "external",
                 selected: false,
                 seniorSupDays: 0,
@@ -766,30 +843,40 @@ export default function Billing() {
                 juniorSupDays: 0,
                 juniorSupRate: billingRates.juniorSupRate,
                 juniorSupDates: "",
-                paperSubject: subObj?.name || "Moderation Work",
-                paperSemester: subObj?.semester ? `Sem-${subObj.semester}` : "Sem-5",
-                paperCount: 30,
-                paperRate: billingRates.moderationRate,
-                owpCount: 0,
-                owpRate: billingRates.owpRate,
-                owpSubject: "",
-                owpSemester: "Sem-3",
-                twCount: 0,
-                twRate: billingRates.twRate,
-                twSubject: "",
-                ttCount: 0,
-                ttRate: billingRates.ttRate,
-                ttSubject: "",
-                travelDays: 1,
-                travelRate: billingRates.travelAllowanceRate,
-                capDays: 1,
-                capRate: billingRates.capAllowanceRate,
-                otherAmount: 0,
-                otherDescription: "",
+                paperSubject: existingClaim?.paperSubject || subObj?.name || "Moderation Work",
+                paperSemester: existingClaim?.paperSemester || (subObj?.semester ? `Sem-${subObj.semester}` : "Sem-5"),
+                paperCount: existingClaim?.paperCount !== undefined ? existingClaim.paperCount : 30,
+                paperRate: existingClaim?.paperRate || billingRates.moderationRate,
+                owpCount: existingClaim?.owpCount || 0,
+                owpRate: existingClaim?.owpRate || billingRates.owpRate,
+                owpSubject: existingClaim?.owpSubject || "",
+                owpSemester: existingClaim?.owpSemester || "Sem-3",
+                twCount: existingClaim?.twCount || 0,
+                twRate: existingClaim?.twRate || billingRates.twRate,
+                twSubject: existingClaim?.twSubject || "",
+                ttCount: existingClaim?.ttCount || 0,
+                ttRate: existingClaim?.ttRate || billingRates.ttRate,
+                ttSubject: existingClaim?.ttSubject || "",
+                travelDays: existingClaim?.travelDays !== undefined ? existingClaim.travelDays : 1,
+                travelRate: existingClaim?.travelRate || billingRates.travelAllowanceRate,
+                capDays: existingClaim?.capDays !== undefined ? existingClaim.capDays : 1,
+                capRate: existingClaim?.capRate || billingRates.capAllowanceRate,
+                otherAmount: existingClaim?.otherAmount || 0,
+                otherDescription: existingClaim?.otherDescription || "",
                 autoGenerated: true,
-                priceSetId: activePriceSet.id,
-                priceSetName: activePriceSet.name,
-                showPricingToStaff: activePriceSet.showPricingToStaff,
+                priceSetId: existingClaim?.priceSetId || activePriceSet.id,
+                priceSetName: existingClaim?.priceSetName || activePriceSet.name,
+                showPricingToStaff:
+                  existingClaim?.showPricingToStaff !== undefined
+                    ? existingClaim.showPricingToStaff
+                    : activePriceSet.showPricingToStaff,
+                claimId: existingClaim?.id,
+                claimToken: existingClaim?.token || BillingService.generateClaimToken(),
+                claimStatus: existingClaim?.status || "NOT_SENT",
+                claimSentAt: existingClaim?.sentAt,
+                claimSubmittedAt: existingClaim?.submittedAt,
+                claimApprovedAt: existingClaim?.approvedAt,
+                adminRemarks: existingClaim?.adminRemarks || "",
               });
             }
           });
@@ -844,29 +931,34 @@ export default function Billing() {
 
         setBillingRows(rows);
 
-        Swal.fire({
-          toast: true,
-          position: "top-end",
-          icon: "success",
-          title: `Auto-generated billing from Supervision & Letters! (${rows.length} records ready)`,
-          showConfirmButton: false,
-          timer: 2200,
-        });
+        // Only show SweetAlert popup if the user explicitly clicked the "Sync from Supervision" button
+        if (isManualClick) {
+          Swal.fire({
+            icon: "success",
+            title: "Supervision Data Synced",
+            text: `Data successfully synchronized from Supervision & Letters! (${rows.length} records ready)`,
+            showConfirmButton: false,
+            timer: 2000,
+          });
+        }
       } catch (err) {
         console.error("Supervision sync error", err);
       } finally {
         setIsSyncing(false);
       }
     },
-    [billingRates, collegeInfo.name, selectedChartId, selectedExamId, staffMaster]
+    [billingRates, collegeInfo.name, selectedChartId, selectedExamId, staffMaster, activePriceSet]
   );
 
-  // Auto-sync when Exam or Duty Chart changes
+  // Auto-sync when Exam or Duty Chart changes (silent background load without alert popup)
   useEffect(() => {
-    if (staffMaster.length > 0) {
-      runSupervisionSync(selectedChartId, selectedExamId);
+    if (selectedChartId || selectedExamId) {
+      runSupervisionSync(selectedChartId, selectedExamId, false);
+    } else {
+      setBillingRows([]);
+      setCurrentChartDetail(null);
     }
-  }, [selectedChartId, selectedExamId, staffMaster.length, runSupervisionSync]);
+  }, [selectedChartId, selectedExamId]);
 
   // ==========================================
   // ROW CALCULATIONS
@@ -1378,43 +1470,29 @@ export default function Billing() {
   // ==========================================
 
   const filteredRows = useMemo(() => {
-    return billingRows.filter((r) => {
-      // Search
-      const q = searchQuery.toLowerCase();
-      const matchSearch =
-        q === "" ||
-        r.name.toLowerCase().includes(q) ||
-        r.department.toLowerCase().includes(q) ||
-        r.collegeName.toLowerCase().includes(q) ||
-        (r.savedBillNo && r.savedBillNo.toLowerCase().includes(q));
+    return billingRows
+      .map((r) => ({
+        ...r,
+        total: calculateRowTotal(r),
+      }))
+      .filter((r) => {
+        // Pill filter
+        let matchPill = true;
+        if (activeFilterPill === "assigned") {
+          matchPill = !!r.isAssignedInCurrentChart;
+        } else if (activeFilterPill === "submitted") {
+          matchPill = r.claimStatus === "SUBMITTED";
+        } else if (activeFilterPill === "approved") {
+          matchPill = r.claimStatus === "APPROVED";
+        } else if (activeFilterPill === "pending_mail") {
+          matchPill = r.claimStatus === "NOT_SENT" || !r.claimStatus;
+        } else if (activeFilterPill === "stopped") {
+          matchPill = r.claimStatus === "STOPPED";
+        }
 
-      // Pill filter
-      let matchPill = true;
-      if (activeFilterPill === "assigned") {
-        matchPill = !!r.isAssignedInCurrentChart;
-      } else if (activeFilterPill === "submitted") {
-        matchPill = r.claimStatus === "SUBMITTED";
-      } else if (activeFilterPill === "approved") {
-        matchPill = r.claimStatus === "APPROVED";
-      } else if (activeFilterPill === "pending_mail") {
-        matchPill = r.claimStatus === "NOT_SENT" || !r.claimStatus;
-      } else if (activeFilterPill === "supervisor") {
-        matchPill = r.roleType === "supervisor" || r.seniorSupDays > 0 || r.juniorSupDays > 0;
-      } else if (activeFilterPill === "examiner") {
-        matchPill = r.roleType === "examiner" || (r.paperCount > 0 && r.paperRate === 16);
-      } else if (activeFilterPill === "moderator") {
-        matchPill = r.roleType === "moderator" || (r.paperCount > 0 && r.paperRate === 20);
-      } else if (activeFilterPill === "external") {
-        matchPill = r.isExternal || r.roleType === "external";
-      } else if (activeFilterPill === "saved") {
-        matchPill = !!r.savedBillNo;
-      } else if (activeFilterPill === "unsaved") {
-        matchPill = !r.savedBillNo;
-      }
-
-      return matchSearch && matchPill;
-    });
-  }, [activeFilterPill, billingRows, searchQuery]);
+        return matchPill;
+      });
+  }, [activeFilterPill, billingRows, calculateRowTotal]);
 
   const selectedRows = useMemo(
     () => filteredRows.filter((r) => r.selected),
@@ -1441,17 +1519,10 @@ export default function Billing() {
     () => billingRows.filter((r) => r.claimStatus === "NOT_SENT" || !r.claimStatus).length,
     [billingRows]
   );
-
-  const allSelected =
-    filteredRows.length > 0 && selectedRows.length === filteredRows.length;
-
-  const toggleSelectAll = () => {
-    const nextVal = !allSelected;
-    const ids = new Set(filteredRows.map((r) => r.id));
-    setBillingRows((prev) =>
-      prev.map((r) => (ids.has(r.id) ? { ...r, selected: nextVal } : r))
-    );
-  };
+  const stoppedCount = useMemo(
+    () => billingRows.filter((r) => r.claimStatus === "STOPPED").length,
+    [billingRows]
+  );
 
   const toggleSelectRow = (id: string) => {
     setBillingRows((prev) =>
@@ -1549,18 +1620,13 @@ export default function Billing() {
 
     Swal.fire({
       icon: "success",
-      title: "Billing Saved Successfully!",
-      html: `
-        <div style="font-size:13.5px;text-align:left;line-height:1.6;">
-          <p>Saved <b>${staffBills.length} Staff Bills</b> and <b>${modBills.length} Moderator Bills</b>.</p>
-          <p>Total Amount: <b>₹ ${(
-          staffBills.reduce((s, b) => s + b.grandTotal, 0) +
-          modBills.reduce((s, b) => s + b.grandTotal, 0)
-        ).toLocaleString()}</b></p>
-        </div>
-      `,
-      confirmButtonText: "Done",
-      confirmButtonColor: "#2563eb",
+      title: "Billing Saved Successfully",
+      text: `Saved ${staffBills.length} Staff Bills and ${modBills.length} Moderator Bills (Total: ₹${(
+        staffBills.reduce((s, b) => s + b.grandTotal, 0) +
+        modBills.reduce((s, b) => s + b.grandTotal, 0)
+      ).toLocaleString()})`,
+      timer: 2500,
+      showConfirmButton: false,
     });
   };
 
@@ -1605,6 +1671,15 @@ export default function Billing() {
 
   // Single Save
   const handleSaveSingleRow = (row: UnifiedBillingRow) => {
+    if (row.claimStatus === "APPROVED") {
+      Swal.fire({
+        title: "Bill Approved & Locked",
+        text: `Remuneration claim for ${row.name} has already been officially approved (Bill No: ${row.savedBillNo || "Generated"}). Approved bills cannot be updated.`,
+        icon: "info",
+      });
+      return;
+    }
+
     let billNo = row.savedBillNo;
     let billId = row.savedBillId;
 
@@ -1639,143 +1714,11 @@ export default function Billing() {
     );
 
     Swal.fire({
-      toast: true,
-      position: "top-end",
       icon: "success",
-      title: `Saved Bill ${billNo} for ${row.name}!`,
+      title: "Bill Saved Successfully",
+      text: `Saved Bill ${billNo} for ${row.name}`,
       showConfirmButton: false,
       timer: 2000,
-    });
-  };
-
-  // Bulk Presets
-  const handleApplyPreset = (preset: "jrSup" | "srSup" | "theory" | "clear", val = 0) => {
-    if (selectedRows.length === 0) {
-      Swal.fire({
-        icon: "warning",
-        title: "No Person Selected",
-        text: "Please select rows first to apply presets.",
-      });
-      return;
-    }
-
-    setBillingRows((prev) =>
-      prev.map((r) => {
-        if (!r.selected) return r;
-        if (preset === "jrSup") return { ...r, juniorSupDays: val, isModified: true };
-        if (preset === "srSup") return { ...r, seniorSupDays: val, isModified: true };
-        if (preset === "theory") return { ...r, paperCount: val, isModified: true };
-        if (preset === "clear") {
-          return {
-            ...r,
-            seniorSupDays: 0,
-            juniorSupDays: 0,
-            paperCount: 0,
-            owpCount: 0,
-            twCount: 0,
-            ttCount: 0,
-            travelDays: 0,
-            capDays: 0,
-            otherAmount: 0,
-            isModified: true,
-          };
-        }
-        return r;
-      })
-    );
-    setShowBulkPresets(false);
-  };
-
-  // Add Custom Person Row
-  const handleAddPerson = () => {
-    if (!newPersonForm.name.trim()) {
-      Swal.fire({ icon: "error", title: "Error", text: "Please enter person name" });
-      return;
-    }
-
-    const isExt = newPersonForm.roleType === "external";
-    const newRow: UnifiedBillingRow = {
-      id: "custom-" + uid(),
-      name: newPersonForm.name.trim(),
-      roleType: newPersonForm.roleType,
-      department: newPersonForm.department,
-      designation: newPersonForm.designation,
-      employeeCode: newPersonForm.employeeCode.trim() || (isExt ? "EXT" : "STAFF"),
-      collegeName: isExt ? newPersonForm.collegeName.trim() || "Visiting College" : collegeInfo.name || "Self",
-      city: newPersonForm.city.trim() || "Virar",
-      bankAccNo: newPersonForm.bankAccNo.trim(),
-      phone: newPersonForm.phone.trim(),
-      email: newPersonForm.email.trim(),
-      isExternal: isExt,
-      selected: true,
-      seniorSupDays: 0,
-      seniorSupRate: billingRates.seniorSupRate,
-      seniorSupDates: "",
-      juniorSupDays: 0,
-      juniorSupRate: billingRates.juniorSupRate,
-      juniorSupDates: "",
-      paperSubject: "Paper",
-      paperSemester: "Sem-3",
-      paperCount:
-        newPersonForm.roleType === "moderator" || isExt
-          ? Number(newPersonForm.paperCount) || 30
-          : 0,
-      paperRate:
-        newPersonForm.roleType === "moderator" || isExt
-          ? billingRates.moderationRate
-          : billingRates.theoryAssessmentRate,
-      owpCount: 0,
-      owpRate: billingRates.owpRate,
-      owpSubject: "Practical",
-      owpSemester: "Sem-3",
-      twCount: 0,
-      twRate: billingRates.twRate,
-      twSubject: "Term Work",
-      ttCount: 0,
-      ttRate: billingRates.ttRate,
-      ttSubject: "Test",
-      travelDays: isExt ? Number(newPersonForm.travelDays) || 1 : 0,
-      travelDates: isExt ? newPersonForm.travelDates || "" : "",
-      travelRate: billingRates.travelAllowanceRate,
-      capDays:
-        newPersonForm.roleType === "moderator" || isExt
-          ? Number(newPersonForm.capDays) || 1
-          : 0,
-      capRate: billingRates.capAllowanceRate,
-      otherAmount: 0,
-      otherDescription: "",
-      isModified: true,
-      priceSetId: activePriceSet.id,
-      priceSetName: activePriceSet.name,
-      showPricingToStaff: activePriceSet.showPricingToStaff,
-    };
-
-    setBillingRows((prev) => [newRow, ...prev]);
-    setShowAddPersonModal(false);
-    setNewPersonForm({
-      name: "",
-      email: "",
-      roleType: "supervisor",
-      department: "Pharmaceutics",
-      designation: "Assistant Professor",
-      employeeCode: "",
-      collegeName: "",
-      city: "",
-      bankAccNo: "",
-      phone: "",
-      travelDays: 1,
-      travelDates: "",
-      capDays: 1,
-      paperCount: 30,
-    });
-
-    Swal.fire({
-      toast: true,
-      position: "top-end",
-      icon: "success",
-      title: `Added ${newRow.name} to the billing sheet!`,
-      showConfirmButton: false,
-      timer: 1800,
     });
   };
 
@@ -1904,10 +1847,9 @@ export default function Billing() {
     setShowPriceSetDropdown(false);
 
     Swal.fire({
-      toast: true,
-      position: "top-end",
       icon: "success",
-      title: `Applied "${targetSet.name}" to ${targetRows.length} faculty!`,
+      title: "Price Set Applied",
+      text: `Applied "${targetSet.name}" to ${targetRows.length} faculty!`,
       showConfirmButton: false,
       timer: 2000,
     });
@@ -2000,14 +1942,13 @@ export default function Billing() {
     );
 
     Swal.fire({
-      toast: true,
-      position: "top-end",
       icon: newVisibility ? "success" : "info",
-      title: newVisibility
+      title: "Faculty Pricing Visibility",
+      text: newVisibility
         ? "Faculty Pricing Visibility: ENABLED (Rates & Totals shown)"
         : "Faculty Pricing Visibility: HIDDEN (Only Days & Duties shown)",
       showConfirmButton: false,
-      timer: 2200,
+      timer: 2000,
     });
   };
 
@@ -2022,17 +1963,23 @@ export default function Billing() {
   // Construct or find StaffClaimResponse from row
   const getClaimFromRow = useCallback(
     (row: UnifiedBillingRow): StaffClaimResponse => {
+      const rowStaffId = (row.staffId || row.id || "").trim().toLowerCase();
       const existing =
         BillingService.getStaffClaimById(row.claimId || "") ||
-        BillingService.getStaffClaims(selectedChartId).find((c) => c.staffId === row.staffId);
+        BillingService.getStaffClaims().find(
+          (c) =>
+            (c.staffId && c.staffId.toLowerCase() === rowStaffId) ||
+            (row.email && c.email && c.email.trim().toLowerCase() === row.email.trim().toLowerCase()) ||
+            (row.name && c.staffName && c.staffName.trim().toLowerCase() === row.name.trim().toLowerCase())
+        );
 
       const total = calculateRowTotal(row);
 
       return {
-        id: existing?.id || row.claimId || "clm-" + uid(),
+        id: ensureValidGuid(existing?.id || row.claimId),
         token: row.claimToken || existing?.token || BillingService.generateClaimToken(),
-        dutyChartId: selectedChartId,
-        sessionName: currentChartSummary?.name || examTitle || "Supervision Letter Session",
+        dutyChartId: selectedChartId || existing?.dutyChartId || "",
+        sessionName: currentChartSummary?.name || examTitle || existing?.sessionName || "Examination Session",
         sessionHalf: currentChartSummary?.half || "",
         sessionDates: currentChartSummary
           ? `${currentChartSummary.fromDate} to ${currentChartSummary.toDate}`
@@ -2046,65 +1993,62 @@ export default function Billing() {
         designation: row.designation,
         email: row.email || "",
         phone: row.phone || "",
-        collegeName: collegeInfo.name || "VIVA Institute of Technology",
+        collegeName: collegeInfo.name || "Self College",
 
         roleType: row.roleType,
-        travelDays: Number(row.travelDays) || 0,
+        travelDays: existing?.travelDays !== undefined ? existing.travelDays : (Number(row.travelDays) || 0),
         travelRate: Number(row.travelRate) || billingRates.travelAllowanceRate,
-        travelDates: row.travelDates || "",
-        capDays: Number(row.capDays) || 0,
+        travelDates: existing?.travelDates || row.travelDates || "",
+        capDays: existing?.capDays !== undefined ? existing.capDays : (Number(row.capDays) || 0),
         capRate: Number(row.capRate) || billingRates.capAllowanceRate,
 
         assignedSeniorSupDays: Number(row.seniorSupDays) || 0,
         assignedSeniorSupDates: row.seniorSupDates || "",
         assignedJuniorSupDays: Number(row.juniorSupDays) || 0,
         assignedJuniorSupDates: row.juniorSupDates || "",
-
-        leaveDays: Number(row.leaveDays) || 0,
-        leaveDatesAndReason: row.leaveDatesAndReason || "",
-        attendedSeniorSupDays: Number(row.seniorSupDays) || 0,
+        attendedSeniorSupDays: existing?.attendedSeniorSupDays !== undefined ? existing.attendedSeniorSupDays : (Number(row.seniorSupDays) || 0),
         seniorSupRate: Number(row.seniorSupRate) || billingRates.seniorSupRate,
-        attendedJuniorSupDays: Number(row.juniorSupDays) || 0,
+        attendedJuniorSupDays: existing?.attendedJuniorSupDays !== undefined ? existing.attendedJuniorSupDays : (Number(row.juniorSupDays) || 0),
         juniorSupRate: Number(row.juniorSupRate) || billingRates.juniorSupRate,
 
-        paperCount: row.paperCount || 0,
-        paperSubject: row.paperSubject || "",
-        paperSemester: row.paperSemester || "Sem-3",
+        paperCount: existing?.paperCount !== undefined ? existing.paperCount : (row.paperCount || 0),
+        paperSubject: existing?.paperSubject || row.paperSubject || "",
+        paperSemester: existing?.paperSemester || row.paperSemester || "Sem-3",
         paperRate:
           row.paperRate ||
           (row.roleType === "moderator" || row.roleType === "external"
             ? billingRates.moderationRate
             : billingRates.theoryAssessmentRate),
 
-        owpCount: row.owpCount || 0,
-        owpSubject: row.owpSubject || "",
-        owpSemester: row.owpSemester || "Sem-3",
+        owpCount: existing?.owpCount !== undefined ? existing.owpCount : (row.owpCount || 0),
+        owpSubject: existing?.owpSubject || row.owpSubject || "",
+        owpSemester: existing?.owpSemester || row.owpSemester || "Sem-3",
         owpRate: row.owpRate || billingRates.owpRate,
 
-        practicalCount: row.practicalCount !== undefined ? row.practicalCount : row.owpCount,
+        practicalCount: existing?.practicalCount !== undefined ? existing.practicalCount : (row.practicalCount !== undefined ? row.practicalCount : row.owpCount),
         practicalRate: row.practicalRate || row.owpRate || billingRates.owpRate,
-        oralCount: row.oralCount || 0,
+        oralCount: existing?.oralCount !== undefined ? existing.oralCount : (row.oralCount || 0),
         oralRate: row.oralRate || billingRates.oralRate || 10,
-        projectOralCount: row.projectOralCount || 0,
+        projectOralCount: existing?.projectOralCount !== undefined ? existing.projectOralCount : (row.projectOralCount || 0),
         projectOralRate: row.projectOralRate || billingRates.projectOralRate || 25,
-        meCount: row.meCount || 0,
+        meCount: existing?.meCount !== undefined ? existing.meCount : (row.meCount || 0),
         meRate: row.meRate || billingRates.meRate || 100,
-        paperItems: row.paperItems || existing?.paperItems,
+        paperItems: existing?.paperItems && existing.paperItems.length > 0 ? existing.paperItems : row.paperItems,
 
-        twCount: row.twCount || 0,
-        twSubject: row.twSubject || "",
+        twCount: existing?.twCount !== undefined ? existing.twCount : (row.twCount || 0),
+        twSubject: existing?.twSubject || row.twSubject || "",
         twRate: row.twRate || billingRates.twRate,
 
-        ttCount: row.ttCount || 0,
-        ttSubject: row.ttSubject || "",
+        ttCount: existing?.ttCount !== undefined ? existing.ttCount : (row.ttCount || 0),
+        ttSubject: existing?.ttSubject || row.ttSubject || "",
         ttRate: row.ttRate || billingRates.ttRate,
 
-        otherAmount: Number(row.otherAmount) || 0,
-        otherDescription: row.otherDescription || "",
+        otherAmount: existing?.otherAmount !== undefined ? existing.otherAmount : (Number(row.otherAmount) || 0),
+        otherDescription: existing?.otherDescription || row.otherDescription || "",
 
-        bankAccNo: row.bankAccNo || "",
-        bankName: row.bankName || "",
-        ifscCode: row.ifscCode || "",
+        bankAccNo: existing?.bankAccNo || row.bankAccNo || "",
+        bankName: existing?.bankName || row.bankName || "",
+        ifscCode: existing?.ifscCode || row.ifscCode || "",
 
         grandTotal: total,
         amountInWords: numberToWords(total),
@@ -2139,7 +2083,7 @@ export default function Billing() {
   );
 
   // Send Claim Mail (to selected or all assigned)
-  const handleOpenSendEmailModal = (targetRow?: UnifiedBillingRow) => {
+  const handleOpenSendEmailModal = async (targetRow?: UnifiedBillingRow) => {
     let targets: UnifiedBillingRow[] = [];
     if (targetRow) {
       targets = [targetRow];
@@ -2156,6 +2100,31 @@ export default function Billing() {
       return;
     }
 
+    const validEmailTargets = targets.filter((r) => !!r.email && r.email.trim());
+    const missingEmailTargets = targets.filter((r) => !r.email || !r.email.trim());
+
+    const confirm = await Swal.fire({
+      title: targets.length === 1 ? `Send Claim Link to ${targets[0].name}?` : `Send Claim Links (${targets.length} Staff)?`,
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Prepare and dispatch remuneration claim links for <b>${targets.length}</b> staff member${targets.length === 1 ? "" : "s"}?</p>
+        <div style="margin-top: 10px; padding: 10px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; color: #166534; font-size: 12px;">
+          ✉️ <b>${validEmailTargets.length}</b> staff member(s) with valid email addresses ready for direct SMTP dispatch.
+          ${missingEmailTargets.length > 0 ? `<br/><span style="color: #b45309; margin-top: 4px; display: inline-block;">⚠️ <b>${missingEmailTargets.length}</b> staff missing email (link will be created for manual copy).</span>` : ""}
+        </div>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      showDenyButton: true,
+      confirmButtonColor: "#10b981",
+      denyButtonColor: "#4f46e5",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "🚀 Send Emails Now (1-Click)",
+      denyButtonText: "📋 View & Copy Links",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed && !confirm.isDenied) return;
+
     // Build claim records and prepare links
     const baseUrl = `${window.location.origin}${import.meta.env.BASE_URL}billing-claim`;
     const linksList: Array<{
@@ -2164,6 +2133,10 @@ export default function Billing() {
       email: string;
       link: string;
       token: string;
+      claimId?: string;
+      roleType?: string;
+      sessionName?: string;
+      dutyChartId?: string;
     }> = [];
 
     const updatedRowsMap: Record<string, Partial<UnifiedBillingRow>> = {};
@@ -2171,18 +2144,21 @@ export default function Billing() {
 
     targets.forEach((r) => {
       const claim = getClaimFromRow(r);
-      const token = claim.token;
+      const isResend = r.claimStatus === "SUBMITTED" || r.claimStatus === "LINK_SENT" || r.claimStatus === "STOPPED";
+      const token = isResend ? BillingService.generateClaimToken() : claim.token;
       const fullLink = `${baseUrl}#${token}`;
+
+      const isExt = r.roleType === "external" || r.isExternal;
+      const email = r.email ? r.email.trim() : "";
 
       const savedClaim = BillingService.saveStaffClaim({
         ...claim,
+        email: email,
+        token: token,
         status: "LINK_SENT",
         sentAt: new Date().toISOString(),
       });
       claimsToPersist.push(savedClaim);
-
-      const isExt = r.roleType === "external" || r.isExternal;
-      const email = r.email ? r.email.trim() : isExt ? "" : `${r.name.toLowerCase().replace(/\s+/g, ".")}@vivacollege.edu`;
 
       linksList.push({
         staffId: r.id,
@@ -2190,6 +2166,10 @@ export default function Billing() {
         email: email,
         link: fullLink,
         token,
+        claimId: savedClaim.id,
+        roleType: r.roleType,
+        sessionName: currentChartSummary?.name || examTitle,
+        dutyChartId: selectedChartId,
       });
 
       updatedRowsMap[r.id] = {
@@ -2202,7 +2182,7 @@ export default function Billing() {
 
     // Save tokens and claims to backend API database
     if (claimsToPersist.length > 0) {
-      BillingService.saveClaimsToApi(claimsToPersist);
+      await BillingService.saveClaimsToApi(claimsToPersist);
     }
 
     setBillingRows((prev) =>
@@ -2210,16 +2190,63 @@ export default function Billing() {
     );
 
     setSentLinksList(linksList);
-    setShowSendEmailModal(true);
 
-    Swal.fire({
-      toast: true,
-      position: "top-end",
-      icon: "success",
-      title: `Claim links prepared & dispatched for ${targets.length} staff!`,
-      showConfirmButton: false,
-      timer: 2500,
-    });
+    // If 1-Click Send clicked:
+    if (confirm.isConfirmed) {
+      const validRecipients = linksList.filter((it) => !!it.email);
+      if (validRecipients.length === 0) {
+        setShowSendEmailModal(true);
+        Swal.fire({
+          icon: "warning",
+          title: "Emails Required",
+          text: "No email addresses found for the selected staff. The link register has been opened for manual copying.",
+        });
+        return;
+      }
+
+      try {
+        setIsSendingBatchEmail(true);
+        const tokens = validRecipients.map((it) => it.token);
+        const res = await BillingService.sendBatchClaimEmails(tokens, getClaimPortalAppUrl());
+
+        if (res.sentCount > 0) {
+          Swal.fire({
+            icon: "success",
+            title: "Claim Emails Dispatched!",
+            html: `<div style="text-align: left; font-size: 13px;">
+              <p>Successfully dispatched remuneration claim links to <b>${res.sentCount}</b> staff member(s) via SMTP email!</p>
+              ${missingEmailTargets.length > 0 ? `<p style="margin-top: 6px; color: #b45309; font-size: 11px;">Note: ${missingEmailTargets.length} staff member(s) had no email address. The link sheet has been opened to copy their links manually.</p>` : ""}
+            </div>`,
+            showConfirmButton: true,
+            confirmButtonColor: "#10b981",
+            confirmButtonText: "Done",
+          });
+
+          if (missingEmailTargets.length > 0) {
+            setShowSendEmailModal(true);
+          }
+        } else {
+          setShowSendEmailModal(true);
+          Swal.fire({
+            icon: "warning",
+            title: "Email Dispatch Notice",
+            html: `<div style="text-align: left; font-size: 13px;">${res.message || "Emails could not be dispatched via SMTP. A dispatch list with direct links has been opened."}</div>`,
+          });
+        }
+      } catch (err: any) {
+        setShowSendEmailModal(true);
+        Swal.fire({
+          icon: "error",
+          title: "Dispatch Error",
+          text: "Could not send batch emails via server. The link list has been opened for manual copying.",
+        });
+      } finally {
+        setIsSendingBatchEmail(false);
+      }
+    } else {
+      // User clicked "📋 View & Copy Links"
+      setShowSendEmailModal(true);
+    }
   };
 
   // Update recipient email directly inside the sent links modal
@@ -2250,7 +2277,7 @@ export default function Billing() {
 
   // Helper to compose mailto URI for instant email sending
   const getMailtoUrl = (item: { name: string; email: string; link: string }) => {
-    const college = collegeInfo.name || "VIVA Institute of Technology";
+    const college = collegeInfo.name || "Exam Section";
     const subject = encodeURIComponent(`Remuneration Claim Form - ${college}`);
     const body = encodeURIComponent(
       `Dear ${item.name},\n\nPlease find your official exam remuneration claim link below:\n\n🔗 Claim Form Link:\n${item.link}\n\nPlease click the link to confirm your duty attendances, enter your evaluated subject details and bank account for remuneration credit.\n\nRegards,\nExam Section\n${college}`
@@ -2265,6 +2292,10 @@ export default function Billing() {
     email: string;
     link: string;
     token: string;
+    claimId?: string;
+    roleType?: string;
+    sessionName?: string;
+    dutyChartId?: string;
   }) => {
     if (!item.email) {
       Swal.fire({
@@ -2275,21 +2306,43 @@ export default function Billing() {
       return;
     }
 
+    const confirm = await Swal.fire({
+      title: "Send Claim Email?",
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Send claim link email via SMTP to <b>${item.name}</b>?</p>
+        <p style="margin-top: 6px; color: #4f46e5;"><b>Recipient:</b> ${item.email}</p>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#4f46e5",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Yes, Send Email",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
+
     try {
       setSendingEmailToken(item.token);
-      const res = await BillingService.sendClaimEmail(item.token, window.location.origin, {
-        email: item.email,
-        staffName: item.name,
-      });
+      const res = await BillingService.sendClaimEmail(
+        item.claimId || null,
+        item.token,
+        getClaimPortalAppUrl(),
+        item.email,
+        item.name,
+        item.roleType || null,
+        item.sessionName || null,
+        item.staffId || null,
+        item.dutyChartId || null,
+      );
 
-      if (res.success) {
+      if (res.Success) {
         Swal.fire({
-          toast: true,
-          position: "top-end",
           icon: "success",
-          title: `Email dispatched to ${item.email}!`,
+          title: "Email Dispatched",
+          text: `Claim link successfully sent to ${item.email}!`,
           showConfirmButton: false,
-          timer: 2500,
+          timer: 2000,
         });
 
         setBillingRows((prev) =>
@@ -2303,7 +2356,7 @@ export default function Billing() {
         Swal.fire({
           icon: "warning",
           title: "Email Dispatch Status",
-          html: `<div style="text-align: left; font-size: 13px;">${res.message || "Could not dispatch email."}</div>`,
+          html: `<div style="text-align: left; font-size: 13px;">${res.Message || "Could not dispatch email."}</div>`,
         });
       }
     } catch (err: any) {
@@ -2335,10 +2388,25 @@ export default function Billing() {
       return;
     }
 
+    const confirm = await Swal.fire({
+      title: "Dispatch All Claim Emails?",
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Are you sure you want to dispatch claim links to <b>${validRecipients.length}</b> staff member(s) via SMTP?</p>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#10b981",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Yes, Send All",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
+
     try {
       setIsSendingBatchEmail(true);
       const tokens = validRecipients.map((it) => it.token);
-      const res = await BillingService.sendBatchClaimEmails(tokens, window.location.origin);
+      const res = await BillingService.sendBatchClaimEmails(tokens, getClaimPortalAppUrl());
 
       if (res.sentCount > 0) {
         Swal.fire({
@@ -2396,8 +2464,6 @@ export default function Billing() {
             claimToken: updatedClaim.token,
             claimStatus: updatedClaim.status,
             claimSubmittedAt: updatedClaim.submittedAt || r.claimSubmittedAt || new Date().toISOString(),
-            leaveDays: updatedClaim.leaveDays,
-            leaveDatesAndReason: updatedClaim.leaveDatesAndReason,
             seniorSupDays: updatedClaim.attendedSeniorSupDays,
             seniorSupRate: updatedClaim.seniorSupRate,
             juniorSupDays: updatedClaim.attendedJuniorSupDays,
@@ -2452,7 +2518,8 @@ export default function Billing() {
 
     const { claim: approvedClaim, bill } = await BillingService.approveClaimInApi(
       claimToApprove.id,
-      user?.name || "Admin"
+      user?.name || "Admin",
+      getClaimPortalAppUrl()
     );
 
     setBillingRows((prev) =>
@@ -2470,8 +2537,6 @@ export default function Billing() {
             savedBillNo: bill.billNo,
             savedBillId: bill.id,
             savedDate: bill.date,
-            leaveDays: approvedClaim.leaveDays,
-            leaveDatesAndReason: approvedClaim.leaveDatesAndReason,
             seniorSupDays: approvedClaim.attendedSeniorSupDays,
             juniorSupDays: approvedClaim.attendedJuniorSupDays,
             paperCount: approvedClaim.paperCount,
@@ -2510,25 +2575,254 @@ export default function Billing() {
     );
 
     setActiveReviewClaim(null);
+    setActivePdfClaim(approvedClaim);
 
     Swal.fire({
       icon: "success",
-      title: "Claim Approved & Locked!",
-      html: `
-        <div style="font-size:13.5px;text-align:left;line-height:1.6;">
-          <p>Official Bill <b>${bill.billNo}</b> generated for <b>${approvedClaim.staffName}</b>.</p>
-          <p>Total Remuneration Sanctioned: <b>₹ ${approvedClaim.grandTotal.toLocaleString()}</b></p>
-          <p style="color:#059669;font-weight:bold;margin-top:6px;">
-            ✓ The faculty member's email link has been closed with the message "Your response has been approved".
-          </p>
-          <p style="color:#2563eb;font-weight:bold;">
-            ✓ Approval confirmation email dispatched to staff with PDF download & preview options.
-          </p>
-        </div>
-      `,
-      confirmButtonText: "Done",
-      confirmButtonColor: "#059669",
+      title: "Claim Approved & Bill Generated",
+      text: `Official Bill ${bill.billNo} generated for ${approvedClaim.staffName}! Confirmation email sent.`,
+      showConfirmButton: false,
+      timer: 2200,
     });
+  };
+
+  // ⚡ 1-Click Approve Directly from Table Row
+  const handleDirectApproveRow = async (row: UnifiedBillingRow) => {
+    const claim = getClaimFromRow(row);
+    await handleApproveClaim(claim);
+  };
+
+  // ⚡ 1-Click Batch Approve Selected Submitted Claims
+  const handleBatchApproveSelected = async () => {
+    const toApprove = selectedRows.filter((r) => r.claimStatus === "SUBMITTED");
+    if (toApprove.length === 0) return;
+
+    let successCount = 0;
+    for (const row of toApprove) {
+      try {
+        const claim = getClaimFromRow(row);
+        BillingService.saveStaffClaim(claim);
+        const { claim: approvedClaim, bill } = await BillingService.approveClaimInApi(
+          claim.id,
+          user?.name || "Admin",
+          getClaimPortalAppUrl()
+        );
+        successCount++;
+        setBillingRows((prev) =>
+          prev.map((r) =>
+            r.id === row.id || r.staffId === approvedClaim.staffId || (r.claimId && r.claimId === approvedClaim.id)
+              ? {
+                ...r,
+                claimId: approvedClaim.id,
+                claimToken: approvedClaim.token,
+                claimStatus: "APPROVED",
+                claimApprovedAt: approvedClaim.approvedAt,
+                savedBillNo: bill.billNo,
+                savedBillId: bill.id,
+                savedDate: bill.date,
+                isModified: false,
+              }
+              : r
+          )
+        );
+      } catch (e) {
+        console.error("Error approving row in batch:", row.name, e);
+      }
+    }
+
+    Swal.fire({
+      icon: "success",
+      title: "Batch Approval Complete",
+      text: `Successfully approved ${successCount} remuneration claim${successCount === 1 ? "" : "s"} and dispatched emails!`,
+      showConfirmButton: false,
+      timer: 2200,
+    });
+  };
+
+  // ⚡ 1-Click Direct Send/Resend Claim Link from Table Row
+  const handleDirectSendLink = async (row: UnifiedBillingRow) => {
+    if (!row.email) {
+      handleOpenSendEmailModal(row);
+      return;
+    }
+
+    const isResend = row.claimStatus === "LINK_SENT" || row.claimStatus === "SUBMITTED" || row.claimStatus === "STOPPED";
+    const confirm = await Swal.fire({
+      title: isResend ? `Resend Claim Link to ${row.name}?` : `Send Remuneration Claim Link to ${row.name}?`,
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Are you sure you want to ${isResend ? "resend" : "send"} the claim form link?</p>
+        <p style="margin-top: 6px; color: #4f46e5;"><b>Recipient Email:</b> ${row.email}</p>
+        <p style="margin-top: 6px; font-size: 11px; color: #64748b;">
+          ${isResend
+          ? "A fresh secure link with their previously filled data will be dispatched to their inbox."
+          : "The faculty member will receive an email containing a secure link to enter and confirm their exam remuneration claim."}
+        </p>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#4f46e5",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: isResend ? "Yes, Resend Link" : "Yes, Send Link",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    const token = BillingService.generateClaimToken();
+    const claim = getClaimFromRow(row);
+    const updatedClaim: StaffClaimResponse = {
+      ...claim,
+      token,
+      status: "LINK_SENT",
+      sentAt: new Date().toISOString(),
+    };
+    BillingService.saveStaffClaim(updatedClaim);
+    try {
+      await BillingService.saveClaimsToApi([updatedClaim]);
+    } catch (e) {
+      console.warn("Could not pre-save claim to API:", e);
+    }
+
+    try {
+      setSendingEmailToken(token);
+      const res = await BillingService.sendClaimEmail(
+        updatedClaim.id || null,
+        token,
+        getClaimPortalAppUrl(),
+        row.email,
+        row.name,
+        row.roleType || null,
+        currentChartSummary?.name || examTitle,
+        row.id,
+        selectedChartId || null
+      );
+      if (res.Success) {
+        setBillingRows((prev) =>
+          prev.map((r) =>
+            r.id === row.id
+              ? {
+                ...r,
+                claimId: updatedClaim.id,
+                claimToken: token,
+                claimStatus: "LINK_SENT",
+                claimSentAt: new Date().toISOString(),
+              }
+              : r
+          )
+        );
+        Swal.fire({
+          icon: "success",
+          title: "Claim Link Sent",
+          text: `Claim form link successfully sent to ${row.name} (${row.email})`,
+          showConfirmButton: false,
+          timer: 2000,
+        });
+      } else {
+        Swal.fire({
+          icon: "warning",
+          title: "Email Dispatch Status",
+          text: res.Message || "Could not dispatch email.",
+        });
+      }
+    } catch (err: any) {
+      Swal.fire({
+        icon: "error",
+        title: "Could Not Send Email",
+        text: err?.message || "Server error while dispatching email.",
+      });
+    } finally {
+      setSendingEmailToken(null);
+    }
+  };
+
+  // ⛔ Stop Emailed Claim Link from Table Row
+  const handleStopLink = async (row: UnifiedBillingRow) => {
+    if (!row.claimToken && !row.claimId) return;
+
+    const confirm = await Swal.fire({
+      icon: "warning",
+      title: `Stop Claim Link of ${row.name}?`,
+      text: "The faculty member will no longer be able to open or submit their remuneration claim form using this link until a new link is resent.",
+      showCancelButton: true,
+      confirmButtonText: "Stop Link",
+      confirmButtonColor: "#d92d20",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    try {
+      const res = await BillingService.stopClaimLinks({
+        tokens: row.claimToken ? [row.claimToken] : undefined,
+        claimIds: row.claimId ? [row.claimId] : undefined,
+      });
+
+      setBillingRows((prev) =>
+        prev.map((r) =>
+          r.id === row.id || (row.claimId && r.claimId === row.claimId) || (row.claimToken && r.claimToken === row.claimToken)
+            ? { ...r, claimStatus: "STOPPED" }
+            : r
+        )
+      );
+
+      Swal.fire({
+        icon: "success",
+        title: "Link Stopped",
+        text: res.message || `Remuneration claim link of ${row.name} has been stopped.`,
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire({
+        icon: "error",
+        title: "Stop Link Failed",
+        text: err?.message || "Could not stop the link. Please try again.",
+      });
+    }
+  };
+
+  // ⛔ Stop Selected Claim Links (Batch)
+  const handleBatchStopLinks = async () => {
+    const stoppableRows = selectedRows.filter(
+      (r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)
+    );
+    if (stoppableRows.length === 0) return;
+
+    const confirm = await Swal.fire({
+      icon: "warning",
+      title: `Stop ${stoppableRows.length} Active Claim Link${stoppableRows.length === 1 ? "" : "s"}?`,
+      text: "The selected faculty members will no longer be able to open or submit their remuneration claim forms until a new link is resent.",
+      showCancelButton: true,
+      confirmButtonText: `Stop ${stoppableRows.length} Link${stoppableRows.length === 1 ? "" : "s"}`,
+      confirmButtonColor: "#d92d20",
+      cancelButtonText: "Cancel",
+    });
+    if (!confirm.isConfirmed) return;
+
+    const tokens = stoppableRows.map((r) => r.claimToken).filter((t): t is string => Boolean(t));
+    const claimIds = stoppableRows.map((r) => r.claimId).filter((id): id is string => Boolean(id));
+
+    try {
+      const res = await BillingService.stopClaimLinks({ tokens, claimIds });
+      const stoppedIds = new Set(stoppableRows.map((r) => r.id));
+      setBillingRows((prev) =>
+        prev.map((r) => (stoppedIds.has(r.id) ? { ...r, claimStatus: "STOPPED" } : r))
+      );
+
+      Swal.fire({
+        icon: "success",
+        title: "Claim Links Stopped",
+        text: res.message || `Successfully stopped ${res.stopped} claim links.`,
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire({
+        icon: "error",
+        title: "Stop Links Failed",
+        text: err?.message || "Could not stop the selected links.",
+      });
+    }
   };
 
   // Open PDF Modal
@@ -2556,41 +2850,527 @@ export default function Billing() {
     }
   };
 
-  // Export Staff Responses to Excel
+  // Export Staff Responses to Excel (Selected rows or current DataTable view/section)
   const handleExportStaffResponsesExcel = async () => {
-    const sessionClaims = BillingService.getStaffClaims(selectedChartId);
+    // If rows are explicitly selected with checkboxes, export those
+    // Otherwise export the active section of the DataTable (filteredRows)
+    const targetRows = selectedRows.length > 0 ? selectedRows : filteredRows;
 
-    // If no claims stored yet, synthesize from assigned rows
-    let exportClaims = sessionClaims;
-    if (exportClaims.length === 0) {
-      exportClaims = billingRows
-        .filter((r) => r.isAssignedInCurrentChart || r.seniorSupDays > 0 || r.juniorSupDays > 0)
-        .map((r) => getClaimFromRow(r));
-    }
-
-    if (exportClaims.length === 0) {
+    if (targetRows.length === 0) {
       Swal.fire({
         icon: "info",
-        title: "No Responses Yet",
-        text: "There are no staff responses recorded for this supervision session.",
+        title: "No Data to Export",
+        text: "There are no faculty records to export for the current selection or filter view.",
       });
       return;
     }
 
-    const title = currentChartSummary?.name || examTitle || "Supervision_Session";
-    const fileName = `${title.replace(/[^a-zA-Z0-9_-]/g, "_")}_Responses_Report.xlsx`;
+    const exportClaims = targetRows.map((r) => getClaimFromRow(r));
+    const isSelectedExport = selectedRows.length > 0;
+    const sessionName = currentChartSummary?.name || examTitle || "Supervision_Session";
 
-    await BillingService.exportStaffClaimResponsesToExcel(exportClaims, title, fileName);
+    const sectionLabel = isSelectedExport
+      ? `Selected (${exportClaims.length})`
+      : activeFilterPill === "assigned"
+        ? "Assigned in Session"
+        : activeFilterPill === "submitted"
+          ? "Responses Received"
+          : activeFilterPill === "approved"
+            ? "Approved Bills"
+            : activeFilterPill === "pending_mail"
+              ? "Pending Mail"
+              : activeFilterPill === "stopped"
+                ? "Stopped Links"
+                : "All Faculty";
+
+    const filePrefix = sessionName.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const fileSuffix = isSelectedExport
+      ? `Selected_${exportClaims.length}_Staff`
+      : sectionLabel.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const fileName = `${filePrefix}_${fileSuffix}_Billing_Register.xlsx`;
+
+    await BillingService.exportStaffClaimResponsesToExcel(
+      exportClaims,
+      `${sessionName} - ${sectionLabel}`,
+      fileName
+    );
 
     Swal.fire({
-      toast: true,
-      position: "top-end",
       icon: "success",
-      title: `Exported Excel register for ${exportClaims.length} staff responses!`,
+      title: "Excel Exported Successfully",
+      text: isSelectedExport
+        ? `Exported Excel register for ${exportClaims.length} selected staff member(s)!`
+        : `Exported Excel register for ${exportClaims.length} staff records (${sectionLabel} view)!`,
       showConfirmButton: false,
-      timer: 2200,
+      timer: 2500,
     });
   };
+
+  const columns = useMemo(() => [
+    {
+      key: "selected",
+      label: "",
+      sortable: false,
+      className: "w-10 text-center px-2 py-2 select-none",
+      render: (row: UnifiedBillingRow) => (
+        <button
+          type="button"
+          onClick={() => toggleSelectRow(row.id)}
+          className="pt-1 cursor-pointer"
+        >
+          {row.selected ? (
+            <CheckSquare className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+          ) : (
+            <Square className="h-4 w-4 text-gray-300 dark:text-gray-600" />
+          )}
+        </button>
+      ),
+    },
+    {
+      key: "name",
+      label: "Faculty Member",
+      sortable: true,
+      className: "min-w-[210px] px-3 py-2 text-left",
+      render: (row: UnifiedBillingRow) => (
+        <div>
+          <div className="flex items-center gap-2">
+            <div className="font-semibold text-gray-900 dark:text-white">
+              {row.name}
+            </div>
+            {row.isAssignedInCurrentChart && (
+              <span
+                title="Assigned to this Supervision Letter Session"
+                className="inline-flex items-center rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+              >
+                Assigned
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+            <span>{row.department || row.collegeName}</span>
+            {row.employeeCode ? <span>• {row.employeeCode}</span> : null}
+
+            {/* Role pill */}
+            <span
+              className={`rounded px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wider ${row.roleType === "supervisor"
+                ? "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
+                : row.roleType === "examiner"
+                  ? "bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300"
+                  : row.roleType === "external"
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                    : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+                }`}
+            >
+              {row.roleType === "external" ? "Ext Moderator" : row.roleType}
+            </span>
+          </div>
+
+          {/* Email info */}
+          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
+            <Mail className="h-3 w-3 shrink-0 text-gray-400" />
+            {row.email ? (
+              <span className="truncate max-w-[190px]" title={row.email}>
+                {row.email}
+              </span>
+            ) : (
+              <span className="italic text-amber-600 dark:text-amber-400">No email set</span>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "seniorSupDays",
+      label: "Sr Sup / TA",
+      sortable: true,
+      className: "w-[100px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        row.roleType === "external" || row.isExternal ? (
+          <div className="flex flex-col items-center">
+            <input
+              type="number"
+              min="0"
+              max="30"
+              disabled={row.claimStatus === "APPROVED"}
+              value={row.travelDays ?? ""}
+              onChange={(e) =>
+                updateRow(row.id, "travelDays", Math.max(0, Number(e.target.value)))
+              }
+              placeholder="0"
+              title={`No. of days travelled for moderation (TA @ ₹${row.travelRate || billingRates.travelAllowanceRate}/day)`}
+              className="w-16 rounded border border-sky-300 bg-sky-50/60 px-2 py-1 text-center text-xs font-bold text-sky-900 outline-none focus:border-sky-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 dark:disabled:bg-gray-800"
+            />
+            <span className="mt-0.5 text-[9px] font-semibold text-sky-600 dark:text-sky-400">
+              TA Days
+            </span>
+          </div>
+        ) : row.roleType === "moderator" ? (
+          <span className="text-[11px] text-gray-400" title="Travel Allowance is applicable only for External Visiting Staff">-</span>
+        ) : (
+          <input
+            type="number"
+            min="0"
+            max="30"
+            disabled={row.claimStatus === "APPROVED"}
+            value={row.seniorSupDays || ""}
+            onChange={(e) =>
+              updateRow(row.id, "seniorSupDays", Number(e.target.value))
+            }
+            placeholder="0"
+            title="Senior Supervision Days"
+            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+          />
+        )
+      ),
+    },
+    {
+      key: "juniorSupDays",
+      label: "Jr Sup / CAP",
+      sortable: true,
+      className: "w-[100px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        row.roleType === "moderator" || row.roleType === "external" ? (
+          <div className="flex flex-col items-center">
+            <input
+              type="number"
+              min="0"
+              max="30"
+              disabled={row.claimStatus === "APPROVED"}
+              value={row.capDays ?? ""}
+              onChange={(e) =>
+                updateRow(row.id, "capDays", Math.max(0, Number(e.target.value)))
+              }
+              placeholder="0"
+              title={`No. of days attended CAP (@ ₹${row.capRate || billingRates.capAllowanceRate}/day)`}
+              className="w-16 rounded border border-purple-300 bg-purple-50/60 px-2 py-1 text-center text-xs font-bold text-purple-900 outline-none focus:border-purple-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-purple-800 dark:bg-purple-950/40 dark:text-purple-300 dark:disabled:bg-gray-800"
+            />
+            <span className="mt-0.5 text-[9px] font-semibold text-purple-600 dark:text-purple-400">
+              CAP Days
+            </span>
+          </div>
+        ) : (
+          <input
+            type="number"
+            min="0"
+            max="60"
+            disabled={row.claimStatus === "APPROVED"}
+            value={row.juniorSupDays || ""}
+            onChange={(e) =>
+              updateRow(row.id, "juniorSupDays", Number(e.target.value))
+            }
+            placeholder="0"
+            title="Junior Supervision Sessions"
+            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+          />
+        )
+      ),
+    },
+    {
+      key: "paperCount",
+      label: "Theory / Mod",
+      sortable: true,
+      className: "w-[100px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        <div className="flex flex-col items-center">
+          <input
+            type="number"
+            min="0"
+            max="500"
+            disabled={row.claimStatus === "APPROVED"}
+            value={row.paperCount || ""}
+            onChange={(e) =>
+              updateRow(row.id, "paperCount", Number(e.target.value))
+            }
+            placeholder="0"
+            title={
+              row.roleType === "moderator" || row.roleType === "external"
+                ? `Moderated Papers (@ ₹${row.paperRate || billingRates.moderationRate}/paper)`
+                : `Theory Assessment Papers (@ ₹${row.paperRate || billingRates.theoryAssessmentRate}/paper)`
+            }
+            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+          />
+          <span className="mt-0.5 text-[9px] font-medium text-gray-500 dark:text-gray-400">
+            {row.roleType === "moderator" || row.roleType === "external" ? "Papers" : "Books"}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: "allowances",
+      label: "Practical / Allowances",
+      sortable: false,
+      className: "w-[140px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        row.roleType === "moderator" || row.roleType === "external" ? (
+          <div className="flex flex-col items-center gap-0.5 text-[10px]">
+            {row.travelDays > 0 && (row.roleType === "external" || row.isExternal) && (
+              <span className="rounded bg-sky-50 px-1.5 py-0.2 font-medium text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
+                TA: {row.travelDays}d (₹{row.travelDays * (row.travelRate || billingRates.travelAllowanceRate)})
+              </span>
+            )}
+            {row.capDays > 0 && (
+              <span className="rounded bg-purple-50 px-1.5 py-0.2 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
+                CAP: {row.capDays}d (₹{row.capDays * (row.capRate || billingRates.capAllowanceRate)})
+              </span>
+            )}
+            {row.otherAmount > 0 && (
+              <span className="rounded bg-gray-100 px-1.5 py-0.2 font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                Other: ₹{row.otherAmount}
+              </span>
+            )}
+            {(!row.travelDays || (!row.isExternal && row.roleType !== "external")) && !row.capDays && !row.otherAmount && (
+              <span className="text-[11px] text-gray-400">-</span>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-0.5 text-[10px]">
+            {(row.practicalCount !== undefined ? row.practicalCount : row.owpCount) > 0 && (
+              <span className="rounded bg-blue-50 px-1.5 py-0.2 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                OWP: {row.practicalCount !== undefined ? row.practicalCount : row.owpCount} st
+              </span>
+            )}
+            {row.twCount > 0 && (
+              <span className="rounded bg-amber-50 px-1.5 py-0.2 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                TW: {row.twCount} st
+              </span>
+            )}
+            {row.oralCount && row.oralCount > 0 ? (
+              <span className="rounded bg-teal-50 px-1.5 py-0.2 font-medium text-teal-700 dark:bg-teal-950/40 dark:text-teal-300">
+                Oral: {row.oralCount} st
+              </span>
+            ) : null}
+            {row.projectOralCount && row.projectOralCount > 0 ? (
+              <span className="rounded bg-rose-50 px-1.5 py-0.2 font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                Proj: {row.projectOralCount} st
+              </span>
+            ) : null}
+            {row.meCount && row.meCount > 0 ? (
+              <span className="rounded bg-fuchsia-50 px-1.5 py-0.2 font-medium text-fuchsia-700 dark:bg-fuchsia-950/40 dark:text-fuchsia-300">
+                M.E.: {row.meCount}
+              </span>
+            ) : null}
+            {row.ttCount > 0 && (
+              <span className="rounded bg-indigo-50 px-1.5 py-0.2 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                IA: {row.ttCount} st
+              </span>
+            )}
+            {row.otherAmount > 0 && (
+              <span className="rounded bg-gray-100 px-1.5 py-0.2 font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                Other: ₹{row.otherAmount}
+              </span>
+            )}
+            {!((row.practicalCount !== undefined ? row.practicalCount : row.owpCount)) && !row.twCount && !row.oralCount && !row.projectOralCount && !row.meCount && !row.ttCount && !row.otherAmount && (
+              <span className="text-[11px] text-gray-400">-</span>
+            )}
+          </div>
+        )
+      ),
+    },
+    {
+      key: "bankAccNo",
+      label: "Bank Account",
+      sortable: true,
+      className: "w-[120px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        row.bankAccNo ? (
+          <div className="text-[11px] leading-tight">
+            <span className="font-semibold text-gray-800 dark:text-gray-200">
+              {row.bankAccNo}
+            </span>
+            {row.ifscCode && (
+              <span className="block text-[10px] text-gray-400">
+                {row.ifscCode}
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="text-[11px] text-gray-400">Pending</span>
+        )
+      ),
+    },
+    {
+      key: "total",
+      label: "Total (₹)",
+      sortable: true,
+      className: "w-[110px] text-right px-3 py-2",
+      render: (row: UnifiedBillingRow) => {
+        const rowTotal = calculateRowTotal(row);
+        return (
+          <span
+            className={`inline-block rounded-md px-2 py-0.5 text-xs font-bold ${rowTotal > 0
+              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+              : "text-gray-400"
+              }`}
+          >
+            ₹ {rowTotal.toLocaleString()}
+          </span>
+        );
+      },
+    },
+    {
+      key: "claimStatus",
+      label: "Claim Status",
+      sortable: true,
+      className: "w-[130px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        row.claimStatus === "APPROVED" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+            <CheckCircle2 className="h-3 w-3" />
+            <span>Approved</span>
+          </span>
+        ) : row.claimStatus === "SUBMITTED" ? (
+          <span className="inline-flex animate-pulse items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            <AlertCircle className="h-3 w-3" />
+            <span>Response Received</span>
+          </span>
+        ) : row.claimStatus === "LINK_SENT" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+            <Mail className="h-3 w-3" />
+            <span>Link Sent</span>
+          </span>
+        ) : row.claimStatus === "STOPPED" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-gray-200 px-2.5 py-0.5 text-[11px] font-semibold text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+            <Ban className="h-3 w-3 text-red-500" />
+            <span>Stopped</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+            Not Sent
+          </span>
+        )
+      ),
+    },
+    {
+      key: "actions",
+      label: "Actions",
+      sortable: false,
+      className: "w-[180px] text-center px-2 py-2",
+      render: (row: UnifiedBillingRow) => (
+        <div className="flex items-center justify-center gap-1.5">
+          {row.claimStatus === "SUBMITTED" ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleDirectApproveRow(row)}
+                className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs hover:bg-emerald-700 transition cursor-pointer"
+                title="1-Click Approve: Generate official bill & dispatch approval email"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenReviewModal(row)}
+                className="flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 transition cursor-pointer"
+                title="Review or adjust submitted details before approving"
+              >
+                <Edit3 className="h-3 w-3" />
+                <span>Review</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDirectSendLink(row)}
+                className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 transition cursor-pointer"
+                title={`Resend claim link to ${row.name}; a new secure link is issued retaining all previously entered data`}
+              >
+                <Mail className="h-3.5 w-3.5" />
+                <span>Resend</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStopLink(row)}
+                className="flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300 transition cursor-pointer"
+                title={`Stop emailed claim link of ${row.name}`}
+              >
+                <Ban className="h-3.5 w-3.5" />
+                <span>Stop</span>
+              </button>
+            </div>
+          ) : row.claimStatus === "APPROVED" ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  row.roleType === "moderator" || row.roleType === "external"
+                    ? handlePrintSingleRow(row)
+                    : handleOpenPdfModal(row)
+                }
+                className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs hover:bg-emerald-700 cursor-pointer"
+                title="Preview approved remuneration bill"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>View Bill</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePrintSingleRow(row)}
+                title="Print Single-Page A4 Bill"
+                className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-emerald-600 dark:hover:bg-gray-800 cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleOpenReviewModal(row)}
+                className="flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 shadow-xs hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 cursor-pointer"
+                title={`Manually fill remuneration claim for ${row.name} without sending email`}
+              >
+                <FileEdit className="h-3.5 w-3.5" />
+                <span>Fill Form</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDirectSendLink(row)}
+                className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 cursor-pointer"
+                title={
+                  row.claimStatus === "LINK_SENT" || row.claimStatus === "STOPPED"
+                    ? `Resend a new claim link to ${row.name} preserving previous data`
+                    : `Send claim form link to ${row.name} (${row.email || "No email"})`
+                }
+              >
+                <Mail className="h-3.5 w-3.5" />
+                <span>{row.claimStatus === "LINK_SENT" || row.claimStatus === "STOPPED" ? "Resend" : "Send Link"}</span>
+              </button>
+              {row.claimStatus === "LINK_SENT" && (
+                <button
+                  type="button"
+                  onClick={() => handleStopLink(row)}
+                  className="flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/60 dark:text-red-300 transition cursor-pointer"
+                  title={`Stop active claim link for ${row.name}`}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  <span>Stop</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handlePrintSingleRow(row)}
+                title="Print Single-Page A4 Bill"
+                className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-emerald-600 dark:hover:bg-gray-800 cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      ),
+    },
+  ], [
+    billingRates,
+    calculateRowTotal,
+    toggleSelectRow,
+    updateRow,
+    handleDirectApproveRow,
+    handleOpenReviewModal,
+    handleDirectSendLink,
+    handleStopLink,
+    handleOpenPdfModal,
+    handlePrintSingleRow,
+  ]);
 
   return (
     <>
@@ -2624,21 +3404,11 @@ export default function Billing() {
               />
             </div>
 
-            <div className="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
-              <span className="font-medium text-gray-500 dark:text-gray-400">Prepared By:</span>
-              <input
-                type="text"
-                value={preparedBy}
-                onChange={(e) => setPreparedBy(e.target.value)}
-                placeholder="Admin"
-                className="w-24 bg-transparent font-medium text-gray-800 outline-none dark:text-white"
-              />
-            </div>
-
             <button
-              onClick={() => runSupervisionSync()}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-2 rounded-lg bg-brand-500 px-3.5 py-2 text-xs font-medium text-white shadow-theme-xs hover:bg-brand-600 disabled:opacity-50"
+              onClick={() => runSupervisionSync(selectedChartId, selectedExamId, true)}
+              disabled={isSyncing || (!selectedChartId && !selectedExamId)}
+              className="inline-flex items-center gap-2 rounded-lg bg-brand-500 px-3.5 py-2 text-xs font-medium text-white shadow-theme-xs hover:bg-brand-600 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              title={!selectedChartId && !selectedExamId ? "Please select a Supervision Session or Exam first" : "Refresh data from Supervision Letters"}
             >
               <RefreshCw className={`size-3.5 ${isSyncing ? "animate-spin" : ""}`} />
               <span>{isSyncing ? "Syncing..." : "Sync from Supervision"}</span>
@@ -2661,6 +3431,7 @@ export default function Billing() {
                 onChange={(e) => setSelectedChartId(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-800 outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
               >
+                <option value="">-- Select Supervision Letter Session --</option>
                 {dutyCharts.map((ch) => (
                   <option key={ch.id} value={ch.id}>
                     {ch.name} {ch.half ? `(${ch.half})` : ""} — {ch.dutyCount} Duties
@@ -2680,9 +3451,11 @@ export default function Billing() {
                   setSelectedExamId(e.target.value);
                   const ex = exams.find((x) => x.examId === e.target.value);
                   if (ex) setExamTitle(ex.title);
+                  else setExamTitle("");
                 }}
                 className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-800 outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
               >
+                <option value="">-- Select Associated Exam --</option>
                 {exams.map((ex) => (
                   <option key={ex.examId} value={ex.examId}>
                     {ex.title}
@@ -2694,20 +3467,20 @@ export default function Billing() {
             {/* Price Set Settings Shortcut */}
             <div className="lg:col-span-3 lg:text-right">
               <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Active Price Set
+                Price Sets & Rates
               </label>
               <button
                 type="button"
                 onClick={() => setShowRatesModal(true)}
-                className="inline-flex w-full lg:w-auto items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-white/[0.05]"
+                className="inline-flex w-full lg:w-auto items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-white/[0.05] cursor-pointer"
                 title="Configure multiple price sets, section rates, and faculty pricing visibility"
               >
                 <Settings className="size-3.5 text-gray-500" />
-                <span className="truncate max-w-[150px]">{activePriceSet.name}</span>
+                <span className="truncate max-w-[150px] font-semibold">{activePriceSet.name}</span>
                 <span
                   className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${activePriceSet.showPricingToStaff
-                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-                      : "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    : "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
                     }`}
                 >
                   {activePriceSet.showPricingToStaff ? "Visible" : "Hidden"}
@@ -2750,1087 +3523,288 @@ export default function Billing() {
                 <Mail className="size-3 text-blue-600" />
                 <span>{pendingMailCount} Pending Mail</span>
               </span>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================== */}
-        {/* FAST FILTER PILLS (STAFF ASSIGNED & CLAIM STATUSES)            */}
-        {/* ============================================================== */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-800 dark:bg-gray-900">
-          {/* Quick Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              {
-                id: "assigned",
-                label: `👥 Assigned in Session (${assignedCount})`,
-                highlight: true,
-              },
-              {
-                id: "submitted",
-                label: `📬 Responses Received (${submittedCount})`,
-                highlight: submittedCount > 0,
-              },
-              {
-                id: "approved",
-                label: `✅ Approved Claims (${approvedCount})`,
-              },
-              {
-                id: "pending_mail",
-                label: `⏳ Pending Claim Mail (${pendingMailCount})`,
-              },
-              {
-                id: "all",
-                label: `All Faculty (${billingRows.length})`,
-              },
-              {
-                id: "supervisor",
-                label: `Supervisors (${billingRows.filter((r) => r.seniorSupDays > 0 || r.juniorSupDays > 0).length})`,
-              },
-              {
-                id: "examiner",
-                label: `Examiners (${billingRows.filter((r) => r.roleType === "examiner" || (r.paperCount > 0 && r.paperRate === 16)).length})`,
-              },
-              {
-                id: "moderator",
-                label: `Moderators (${billingRows.filter((r) => r.roleType === "moderator" || (r.paperCount > 0 && r.paperRate === 20)).length})`,
-              },
-              {
-                id: "saved",
-                label: `Saved Bills (${billingRows.filter((r) => r.savedBillNo).length})`,
-              },
-            ].map((pill) => (
-              <button
-                key={pill.id}
-                onClick={() => setActiveFilterPill(pill.id as any)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${activeFilterPill === pill.id
-                    ? "bg-brand-500 text-white shadow-theme-xs"
-                    : pill.highlight
-                      ? "bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300"
-                      : "bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
-                  }`}
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Search Input */}
-          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search faculty name, dept, email..."
-              className="w-full rounded-lg border border-gray-300 bg-white py-1.5 pl-9 pr-3 text-xs text-gray-800 outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-            />
-          </div>
-        </div>
-
-        {/* ============================================================== */}
-        {/* BATCH ACTION BAR (STICKY/PROMINENT FOR "ONE OR MORE THAN ONE")  */}
-        {/* ============================================================== */}
-        <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-gray-50/80 p-3 shadow-xs dark:border-gray-800 dark:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={toggleSelectAll}
-              className="flex items-center gap-2 text-xs font-semibold text-gray-800 dark:text-gray-200"
-            >
-              {allSelected ? (
-                <CheckSquare className="h-4 w-4 text-brand-500" />
-              ) : (
-                <Square className="h-4 w-4 text-gray-400" />
-              )}
-              <span>Select All ({filteredRows.length})</span>
-            </button>
-
-            <div className="h-4 w-[1px] bg-gray-200 dark:bg-gray-700"></div>
-
-            <div className="text-xs">
-              <span className="font-semibold text-gray-900 dark:text-white">
-                {selectedRows.length}
-              </span>{" "}
-              <span className="text-gray-500 dark:text-gray-400">selected</span>
-              {selectedRows.length > 0 && (
-                <span className="ml-2 font-semibold text-emerald-700 dark:text-emerald-400">
-                  • Cumulative: ₹ {selectedTotalSum.toLocaleString()}
+              {stoppedCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                  <Ban className="size-3 text-red-500" />
+                  <span>{stoppedCount} Stopped</span>
                 </span>
               )}
             </div>
           </div>
-
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Quick Presets Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setShowBulkPresets(!showBulkPresets)}
-                className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-              >
-                <Sliders className="h-3.5 w-3.5 text-indigo-500" />
-                <span>Duty Presets</span>
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-
-              {showBulkPresets && (
-                <div className="absolute right-0 top-full z-30 mt-1 w-60 rounded-xl border border-gray-200 bg-white p-2 shadow-xl dark:border-gray-700 dark:bg-gray-800">
-                  <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                    Apply to Selected ({selectedRows.length})
-                  </div>
-                  <div className="space-y-1 text-xs">
-                    <button
-                      onClick={() => handleApplyPreset("jrSup", 2)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 dark:text-gray-300 dark:hover:bg-gray-700"
-                    >
-                      <span>Junior Sup = 2 Sessions</span>
-                      <span className="text-[11px] text-gray-400">₹{billingRates.juniorSupRate * 2}</span>
-                    </button>
-                    <button
-                      onClick={() => handleApplyPreset("srSup", 2)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 dark:text-gray-300 dark:hover:bg-gray-700"
-                    >
-                      <span>Senior Sup = 2 Days</span>
-                      <span className="text-[11px] text-gray-400">₹{billingRates.seniorSupRate * 2}</span>
-                    </button>
-                    <button
-                      onClick={() => handleApplyPreset("theory", 40)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 dark:text-gray-300 dark:hover:bg-gray-700"
-                    >
-                      <span>Theory = 40 Books</span>
-                      <span className="text-[11px] text-gray-400">₹{billingRates.theoryAssessmentRate * 40}</span>
-                    </button>
-                    <div className="my-1 border-t border-gray-100 dark:border-gray-700"></div>
-                    <button
-                      onClick={() => handleApplyPreset("clear", 0)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
-                    >
-                      <span>Reset Duties to 0</span>
-                      <span className="text-[11px]">Clear</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 📝 Fill / Edit Claim Directly */}
-            {selectedRows.length === 1 && (
-              selectedRows[0].claimStatus === "SUBMITTED" || selectedRows[0].claimStatus === "APPROVED" ? (
-                <button
-                  onClick={() => handleOpenReviewModal(selectedRows[0])}
-                  className="flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-1.5 text-xs font-bold text-indigo-700 shadow-theme-xs transition-all hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300"
-                  title={`Edit remuneration claim form for ${selectedRows[0].name}`}
-                >
-                  <Edit3 className="size-3.5" />
-                  <span>Edit Form ({selectedRows[0].name.split(" ")[0]})</span>
-                </button>
-              ) : (
-                <button
-                  onClick={() => handleOpenReviewModal(selectedRows[0])}
-                  className="flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 shadow-theme-xs transition-all hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                  title={`Manually fill remuneration claim for ${selectedRows[0].name}`}
-                >
-                  <FileEdit className="size-3.5" />
-                  <span>Fill Form ({selectedRows[0].name.split(" ")[0]})</span>
-                </button>
-              )
-            )}
-
-            {/* ✉️ Send Mail to Staff to Fill Data */}
-            <button
-              onClick={() => handleOpenSendEmailModal()}
-              className="flex items-center gap-1.5 rounded-lg bg-brand-500 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-brand-600"
-              title="Send individual email links to staff to confirm attendance, evaluated subjects, and bank details"
-            >
-              <Mail className="size-3.5" />
-              <span>Send Claim Mail ({selectedRows.length > 0 ? selectedRows.length : "All Assigned"})</span>
-            </button>
-
-            {/* 📊 Download Responses Excel */}
-            <button
-              onClick={handleExportStaffResponsesExcel}
-              className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-              title="Download Excel register of staff remuneration claims"
-            >
-              <FileSpreadsheet className="size-3.5 text-emerald-600" />
-              <span>Download Excel</span>
-            </button>
-
-            {/* 💾 Batch Save Button */}
-            <button
-              onClick={handleBatchSave}
-              disabled={selectedRows.length === 0}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-emerald-700 disabled:opacity-40"
-            >
-              <Save className="size-3.5" />
-              <span>Save ({selectedRows.length})</span>
-            </button>
-
-            {/* 🖨️ Batch Print Button */}
-            <button
-              onClick={handleBatchPrint}
-              disabled={selectedRows.length === 0}
-              className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 disabled:opacity-40"
-            >
-              <Printer className="size-3.5 text-gray-500" />
-              <span>Print ({selectedRows.length})</span>
-            </button>
-
-            {/* 🏷️ Bulk Price Set Dropdown */}
-            <div className="relative">
-              <button
-                onClick={() => setShowPriceSetDropdown(!showPriceSetDropdown)}
-                className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                title="Apply a Price Set in bulk to selected faculty"
-              >
-                <Layers className="size-3.5 text-gray-500" />
-                <span>Price Set: {activePriceSet.name.split(" ")[0]}</span>
-                <ChevronDown className="size-3" />
-              </button>
-
-              {showPriceSetDropdown && (
-                <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800">
-                  <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                    Apply Price Set ({selectedRows.length > 0 ? `${selectedRows.length} Selected` : "All Faculty"})
-                  </div>
-                  <div className="space-y-1 text-xs">
-                    {priceSets.map((s) => (
-                      <button
-                        key={s.id}
-                        onClick={() => handleBulkAssignPriceSet(s.id)}
-                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium transition-all ${activePriceSet.id === s.id
-                            ? "bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400"
-                            : "text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-700"
-                          }`}
-                      >
-                        <div>
-                          <div className="font-semibold flex items-center gap-1.5">
-                            <span>{s.name}</span>
-                            {s.isDefault && <span className="text-[10px] text-amber-500">★</span>}
-                          </div>
-                          <div className="text-[10px] text-gray-400">
-                            Sr ₹{s.seniorSupRate} • Jr ₹{s.juniorSupRate} • Theory ₹{s.theoryAssessmentRate}
-                          </div>
-                        </div>
-                        <span className={`text-[10px] font-semibold ${s.showPricingToStaff ? "text-emerald-600" : "text-amber-600"}`}>
-                          {s.showPricingToStaff ? "Visible" : "Hidden"}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 👁️ Quick Faculty Pricing Visibility Toggle */}
-            <button
-              onClick={handleToggleStaffPricingVisibility}
-              className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-              title="Toggle whether faculty sees pricing calculations and amounts on their claim forms"
-            >
-              {activePriceSet.showPricingToStaff ? (
-                <>
-                  <Eye className="size-3.5 text-emerald-600" />
-                  <span>Pricing: Visible</span>
-                </>
-              ) : (
-                <>
-                  <EyeOff className="size-3.5 text-amber-600" />
-                  <span>Pricing: Hidden</span>
-                </>
-              )}
-            </button>
-
-            {/* + Add Person Button */}
-            <button
-              onClick={() => setShowAddPersonModal(true)}
-              className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-            >
-              <Plus className="h-3.5 w-3.5 text-indigo-600" />
-              <span>Add Person</span>
-            </button>
-
-            {/* ⚙️ Remuneration Pricing Settings Button */}
-            <button
-              onClick={() => setShowRatesModal(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-900 shadow-sm transition-all hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-900/60"
-              title="Configure multiple price sets, section rates, and faculty pricing visibility"
-            >
-              <Settings className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              <span>⚙️ Price Sets & Rates</span>
-            </button>
-          </div>
         </div>
 
-        {/* ============================================================== */}
-        {/* THE SINGLE MASTER BILLING TABLE                                */}
-        {/* ============================================================== */}
-        <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-          <table className="w-full min-w-[1250px] border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-gray-200 bg-gray-50/90 text-gray-700 dark:border-gray-800 dark:bg-gray-800/60 dark:text-gray-300">
-                <th className="w-10 px-3 py-3 text-center">
-                  <button onClick={toggleSelectAll} className="pt-1">
-                    {allSelected ? (
-                      <CheckSquare className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    ) : (
-                      <Square className="h-4 w-4 text-gray-400" />
-                    )}
-                  </button>
-                </th>
-                <th className="min-w-[210px] px-3 py-3 font-bold">Faculty Member</th>
-                <th className="w-[110px] px-2 py-3 text-center font-bold">
-                  Sr Sup / TA Days
-                  <span className="block text-[10px] font-normal text-gray-400">
-                    Staff: ₹{billingRates.seniorSupRate}/d • TA: ₹{billingRates.travelAllowanceRate}/d
-                  </span>
-                </th>
-                <th className="w-[110px] px-2 py-3 text-center font-bold">
-                  Jr Sup / CAP Days
-                  <span className="block text-[10px] font-normal text-gray-400">
-                    Staff: ₹{billingRates.juniorSupRate}/s • CAP: ₹{billingRates.capAllowanceRate}/d
-                  </span>
-                </th>
-                <th className="w-[110px] px-2 py-3 text-center font-bold">
-                  Theory / Mod
-                  <span className="block text-[10px] font-normal text-gray-400">
-                    ₹{billingRates.theoryAssessmentRate} / ₹{billingRates.moderationRate}
-                  </span>
-                </th>
-                <th className="w-[140px] px-2 py-3 text-center font-bold">
-                  Practical / TW / Allowances
-                  <span className="block text-[10px] font-normal text-gray-400">OWP • TW • Other / TA • CAP</span>
-                </th>
-                <th className="w-[130px] px-2 py-3 text-center font-bold">
-                  Bank Account & IFSC
-                </th>
-                <th className="w-[110px] px-3 py-3 text-right font-bold">
-                  Total Bill (₹)
-                </th>
-                <th className="w-[140px] px-3 py-3 text-center font-bold">
-                  Claim Status
-                </th>
-                <th className="w-[180px] px-3 py-3 text-center font-bold">
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-              {filteredRows.map((row) => {
-                const rowTotal = calculateRowTotal(row);
-
-                return (
-                  <tr
-                    key={row.id}
-                    className={`transition-colors hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 ${row.selected ? "bg-indigo-50/60 dark:bg-indigo-950/30" : ""
+        {Boolean(selectedChartId || selectedExamId) && (
+          <>
+            {/* ============================================================== */}
+            {/* FAST FILTER PILLS (STAFF ASSIGNED & CLAIM STATUSES)            */}
+            {/* ============================================================== */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+              {/* Quick Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  {
+                    id: "assigned",
+                    label: `👥 Assigned in Session (${assignedCount})`,
+                    highlight: true,
+                  },
+                  {
+                    id: "submitted",
+                    label: `📬 Responses Received (${submittedCount})`,
+                    highlight: submittedCount > 0,
+                  },
+                  {
+                    id: "approved",
+                    label: `✅ Approved Claims (${approvedCount})`,
+                  },
+                  {
+                    id: "pending_mail",
+                    label: `⏳ Pending Claim Mail (${pendingMailCount})`,
+                  },
+                  ...(stoppedCount > 0
+                    ? [
+                      {
+                        id: "stopped",
+                        label: `⛔ Stopped Links (${stoppedCount})`,
+                        highlight: false,
+                      },
+                    ]
+                    : []),
+                  {
+                    id: "all",
+                    label: `All Faculty (${billingRows.length})`,
+                  },
+                ].map((pill) => (
+                  <button
+                    key={pill.id}
+                    onClick={() => setActiveFilterPill(pill.id as any)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${activeFilterPill === pill.id
+                      ? "bg-brand-500 text-white shadow-theme-xs"
+                      : pill.highlight
+                        ? "bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300"
+                        : "bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
                       }`}
                   >
-                    {/* Checkbox */}
-                    <td className="px-3 py-2.5 text-center">
-                      <button onClick={() => toggleSelectRow(row.id)} className="pt-1">
-                        {row.selected ? (
-                          <CheckSquare className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                        ) : (
-                          <Square className="h-4 w-4 text-gray-300 dark:text-gray-600" />
-                        )}
-                      </button>
-                    </td>
-
-                    {/* Person Details & Session Allocation Badge */}
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <div className="font-semibold text-gray-900 dark:text-white">
-                          {row.name}
-                        </div>
-                        {row.isAssignedInCurrentChart && (
-                          <span
-                            title="Assigned to this Supervision Letter Session"
-                            className="inline-flex items-center rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                          >
-                            Assigned
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-                        <span>{row.department || row.collegeName}</span>
-                        {row.employeeCode ? <span>• {row.employeeCode}</span> : null}
-
-                        {/* Role pill */}
-                        <span
-                          className={`rounded px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wider ${row.roleType === "supervisor"
-                              ? "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
-                              : row.roleType === "examiner"
-                                ? "bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300"
-                                : row.roleType === "external"
-                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
-                                  : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
-                            }`}
-                        >
-                          {row.roleType === "external" ? "Ext Moderator" : row.roleType}
-                        </span>
-                      </div>
-
-                      {/* Email info */}
-                      <div className="mt-0.5 flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
-                        <Mail className="h-3 w-3 shrink-0 text-gray-400" />
-                        {row.email ? (
-                          <span className="truncate max-w-[190px]" title={row.email}>
-                            {row.email}
-                          </span>
-                        ) : (
-                          <span className="italic text-amber-600 dark:text-amber-400">No email set</span>
-                        )}
-                      </div>
-
-                      {/* Individual Price Set Selector */}
-                      <div className="flex items-center gap-1 mt-1">
-                        <Layers className="h-3 w-3 text-purple-500 shrink-0" />
-                        <select
-                          value={row.priceSetId || activePriceSet.id}
-                          onChange={(e) => handleAssignPriceSetToRow(row.id, e.target.value)}
-                          className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px] font-semibold text-purple-900 outline-none hover:border-purple-400 dark:border-gray-700 dark:bg-gray-800 dark:text-purple-300"
-                          title="Individual Price Set applied to this faculty member"
-                        >
-                          {priceSets.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} {!s.showPricingToStaff ? "(Rates Hidden)" : ""}
-                            </option>
-                          ))}
-                        </select>
-                        {row.showPricingToStaff === false && (
-                          <span
-                            title="Remuneration prices are hidden from this faculty member"
-                            className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                          >
-                            <EyeOff className="size-2.5" />
-                            <span>Hidden</span>
-                          </span>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Senior Supervision Days or Moderator Travel Allowance Days */}
-                    <td className="px-2 py-2.5 text-center">
-                      {row.roleType === "external" || row.isExternal ? (
-                        <div className="flex flex-col items-center">
-                          <input
-                            type="number"
-                            min="0"
-                            max="30"
-                            value={row.travelDays ?? ""}
-                            onChange={(e) =>
-                              updateRow(row.id, "travelDays", Math.max(0, Number(e.target.value)))
-                            }
-                            placeholder="0"
-                            title={`No. of days travelled for moderation (TA @ ₹${row.travelRate || billingRates.travelAllowanceRate}/day)`}
-                            className="w-16 rounded border border-sky-300 bg-sky-50/60 px-2 py-1 text-center text-xs font-bold text-sky-900 outline-none focus:border-sky-500 focus:bg-white dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
-                          />
-                          <span className="mt-0.5 text-[9px] font-semibold text-sky-600 dark:text-sky-400">
-                            TA Days
-                          </span>
-                        </div>
-                      ) : row.roleType === "moderator" ? (
-                        <span className="text-[11px] text-gray-400" title="Travel Allowance is applicable only for External Visiting Staff">-</span>
-                      ) : (
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={row.seniorSupDays || ""}
-                          onChange={(e) =>
-                            updateRow(row.id, "seniorSupDays", Number(e.target.value))
-                          }
-                          placeholder="0"
-                          title="Senior Supervision Days"
-                          className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                        />
-                      )}
-                    </td>
-
-                    {/* Junior Supervision Sessions or Moderator CAP Allowance Days */}
-                    <td className="px-2 py-2.5 text-center">
-                      {row.roleType === "moderator" || row.roleType === "external" ? (
-                        <div className="flex flex-col items-center">
-                          <input
-                            type="number"
-                            min="0"
-                            max="30"
-                            value={row.capDays ?? ""}
-                            onChange={(e) =>
-                              updateRow(row.id, "capDays", Math.max(0, Number(e.target.value)))
-                            }
-                            placeholder="0"
-                            title={`No. of days attended CAP (@ ₹${row.capRate || billingRates.capAllowanceRate}/day)`}
-                            className="w-16 rounded border border-purple-300 bg-purple-50/60 px-2 py-1 text-center text-xs font-bold text-purple-900 outline-none focus:border-purple-500 focus:bg-white dark:border-purple-800 dark:bg-purple-950/40 dark:text-purple-300"
-                          />
-                          <span className="mt-0.5 text-[9px] font-semibold text-purple-600 dark:text-purple-400">
-                            CAP Days
-                          </span>
-                        </div>
-                      ) : (
-                        <input
-                          type="number"
-                          min="0"
-                          max="60"
-                          value={row.juniorSupDays || ""}
-                          onChange={(e) =>
-                            updateRow(row.id, "juniorSupDays", Number(e.target.value))
-                          }
-                          placeholder="0"
-                          title="Junior Supervision Sessions"
-                          className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                        />
-                      )}
-                    </td>
-
-                    {/* Theory / Moderation Papers */}
-                    <td className="px-2 py-2.5 text-center">
-                      <div className="flex flex-col items-center">
-                        <input
-                          type="number"
-                          min="0"
-                          max="500"
-                          value={row.paperCount || ""}
-                          onChange={(e) =>
-                            updateRow(row.id, "paperCount", Number(e.target.value))
-                          }
-                          placeholder="0"
-                          title={
-                            row.roleType === "moderator" || row.roleType === "external"
-                              ? `Moderated Papers (@ ₹${row.paperRate || billingRates.moderationRate}/paper)`
-                              : `Theory Assessment Papers (@ ₹${row.paperRate || billingRates.theoryAssessmentRate}/paper)`
-                          }
-                          className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                        />
-                        <span className="mt-0.5 text-[9px] font-medium text-gray-500 dark:text-gray-400">
-                          {row.roleType === "moderator" || row.roleType === "external" ? "Papers" : "Books"}
-                        </span>
-                      </div>
-                    </td>
-
-                    {/* Practical, TW & Other / TA & CAP Allowances */}
-                    <td className="px-2 py-2.5 text-center">
-                      {row.roleType === "moderator" || row.roleType === "external" ? (
-                        <div className="flex flex-col items-center gap-0.5 text-[10px]">
-                          {row.travelDays > 0 && (row.roleType === "external" || row.isExternal) && (
-                            <span className="rounded bg-sky-50 px-1.5 py-0.2 font-medium text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
-                              TA: {row.travelDays}d (₹{row.travelDays * (row.travelRate || billingRates.travelAllowanceRate)})
-                            </span>
-                          )}
-                          {row.capDays > 0 && (
-                            <span className="rounded bg-purple-50 px-1.5 py-0.2 font-medium text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
-                              CAP: {row.capDays}d (₹{row.capDays * (row.capRate || billingRates.capAllowanceRate)})
-                            </span>
-                          )}
-                          {row.otherAmount > 0 && (
-                            <span className="rounded bg-gray-100 px-1.5 py-0.2 font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                              Other: ₹{row.otherAmount}
-                            </span>
-                          )}
-                          {(!row.travelDays || (!row.isExternal && row.roleType !== "external")) && !row.capDays && !row.otherAmount && (
-                            <span className="text-[11px] text-gray-400">-</span>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex flex-col items-center gap-0.5 text-[10px]">
-                          {(row.practicalCount !== undefined ? row.practicalCount : row.owpCount) > 0 && (
-                            <span className="rounded bg-blue-50 px-1.5 py-0.2 font-medium text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
-                              OWP: {row.practicalCount !== undefined ? row.practicalCount : row.owpCount} st (₹{((row.practicalCount !== undefined ? row.practicalCount : row.owpCount) * (row.practicalRate || row.owpRate || billingRates.owpRate))})
-                            </span>
-                          )}
-                          {row.twCount > 0 && (
-                            <span className="rounded bg-amber-50 px-1.5 py-0.2 font-medium text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                              TW: {row.twCount} st (₹{row.twCount * (row.twRate || billingRates.twRate)})
-                            </span>
-                          )}
-                          {row.oralCount && row.oralCount > 0 ? (
-                            <span className="rounded bg-teal-50 px-1.5 py-0.2 font-medium text-teal-700 dark:bg-teal-950/40 dark:text-teal-300">
-                              Oral: {row.oralCount} st (₹{row.oralCount * (row.oralRate || billingRates.oralRate || 10)})
-                            </span>
-                          ) : null}
-                          {row.projectOralCount && row.projectOralCount > 0 ? (
-                            <span className="rounded bg-rose-50 px-1.5 py-0.2 font-medium text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
-                              Proj: {row.projectOralCount} st (₹{row.projectOralCount * (row.projectOralRate || 25)})
-                            </span>
-                          ) : null}
-                          {row.meCount && row.meCount > 0 ? (
-                            <span className="rounded bg-fuchsia-50 px-1.5 py-0.2 font-medium text-fuchsia-700 dark:bg-fuchsia-950/40 dark:text-fuchsia-300">
-                              M.E.: {row.meCount} cand (₹{row.meCount * (row.meRate || 100)})
-                            </span>
-                          ) : null}
-                          {row.ttCount > 0 && (
-                            <span className="rounded bg-indigo-50 px-1.5 py-0.2 font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                              IA: {row.ttCount} st (₹{row.ttCount * (row.ttRate || billingRates.ttRate)})
-                            </span>
-                          )}
-                          {row.otherAmount > 0 && (
-                            <span className="rounded bg-gray-100 px-1.5 py-0.2 font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                              Other: ₹{row.otherAmount}
-                            </span>
-                          )}
-                          {!((row.practicalCount !== undefined ? row.practicalCount : row.owpCount)) && !row.twCount && !row.oralCount && !row.projectOralCount && !row.meCount && !row.ttCount && !row.otherAmount && (
-                            <span className="text-[11px] text-gray-400">-</span>
-                          )}
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Bank Account & IFSC */}
-                    <td className="px-2 py-2.5 text-center">
-                      {row.bankAccNo ? (
-                        <div className="text-[11px] leading-tight">
-                          <span className="font-semibold text-gray-800 dark:text-gray-200">
-                            {row.bankAccNo}
-                          </span>
-                          {row.ifscCode && (
-                            <span className="block text-[10px] text-gray-400">
-                              {row.ifscCode}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-gray-400">Pending</span>
-                      )}
-                    </td>
-
-                    {/* Net Total Amount */}
-                    <td className="px-3 py-2.5 text-right font-bold">
-                      <span
-                        className={`inline-block rounded-md px-2 py-0.5 text-xs font-bold ${rowTotal > 0
-                            ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
-                            : "text-gray-400"
-                          }`}
-                      >
-                        ₹ {rowTotal.toLocaleString()}
-                      </span>
-                    </td>
-
-                    {/* Claim Workflow Status Badge */}
-                    <td className="px-3 py-2.5 text-center">
-                      {row.claimStatus === "APPROVED" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                          <CheckCircle2 className="h-3 w-3" />
-                          <span>Approved</span>
-                        </span>
-                      ) : row.claimStatus === "SUBMITTED" ? (
-                        <span className="inline-flex animate-pulse items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
-                          <AlertCircle className="h-3 w-3" />
-                          <span>Response Received</span>
-                        </span>
-                      ) : row.claimStatus === "LINK_SENT" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
-                          <Mail className="h-3 w-3" />
-                          <span>Link Sent</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-500 dark:bg-gray-800 dark:text-gray-400">
-                          Not Sent
-                        </span>
-                      )}
-                    </td>
-
-                    {/* Row Actions: Review & Approve / View PDF / Send Link */}
-                    <td className="px-3 py-2.5 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
-                        {/* Review & Approve Button (when submitted by faculty/external) */}
-                        {row.claimStatus === "SUBMITTED" ? (
-                          <button
-                            onClick={() => handleOpenReviewModal(row)}
-                            className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-white shadow-xs hover:bg-amber-600"
-                            title="Review submitted data, make corrections, and approve claim"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            <span>Review & Approve</span>
-                          </button>
-                        ) : row.claimStatus === "APPROVED" ? (
-                          <button
-                            onClick={() =>
-                              row.roleType === "moderator" || row.roleType === "external"
-                                ? handlePrintSingleRow(row)
-                                : handleOpenPdfModal(row)
-                            }
-                            className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs hover:bg-emerald-700"
-                            title="Preview approved remuneration bill"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>View Bill</span>
-                          </button>
-                        ) : (
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={() => handleOpenReviewModal(row)}
-                              className="flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 shadow-xs hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              title={`Manually fill remuneration claim for ${row.name} without sending email`}
-                            >
-                              <FileEdit className="h-3.5 w-3.5" />
-                              <span>Fill Form</span>
-                            </button>
-                            <button
-                              onClick={() => handleOpenSendEmailModal(row)}
-                              className="flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300"
-                              title={`Send claim form link to ${row.name} (${row.email || "No email"})`}
-                            >
-                              <Mail className="h-3.5 w-3.5" />
-                              <span>{row.claimStatus === "LINK_SENT" ? "Resend" : "Send Link"}</span>
-                            </button>
-                          </div>
-                        )}
-
-                        {/* Fast View Bill for External & Moderator */}
-                        {(row.roleType === "moderator" || row.roleType === "external") && row.claimStatus !== "APPROVED" && (
-                          <button
-                            onClick={() => handlePrintSingleRow(row)}
-                            className="flex items-center gap-0.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300"
-                            title="Preview / Print Moderation Remuneration Bill"
-                          >
-                            <Eye className="h-3 w-3" />
-                            <span>Bill</span>
-                          </button>
-                        )}
-
-                        {/* Edit Remuneration Claim Form (Shows only if response has been received) */}
-                        {(row.claimStatus === "SUBMITTED" || row.claimStatus === "APPROVED") && (
-                          <button
-                            onClick={() => handleOpenReviewModal(row)}
-                            title="Edit Remuneration Claim Form (Subjects, attendances, allowances, bank)"
-                            className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-indigo-600 dark:hover:bg-gray-800"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-
-                        {/* Print Single A4 */}
-                        <button
-                          onClick={() => handlePrintSingleRow(row)}
-                          title="Print Single-Page A4 Bill"
-                          className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-emerald-600 dark:hover:bg-gray-800"
-                        >
-                          <Printer className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {filteredRows.length === 0 && (
-                <tr>
-                  <td colSpan={10} className="py-10 text-center text-gray-500">
-                    No faculty found matching filters. Select a Supervision Letter Session or click <b>"⚡ Sync from Supervision Session"</b>.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-
-        {/* ============================================================== */}
-        {/* MODAL 2: ADD AD-HOC / VISITING PERSON                         */}
-        {/* ============================================================== */}
-        {showAddPersonModal && (
-          <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-6 pt-3 sm:pt-6">
-            <div className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-gray-800 dark:bg-gray-900">
-              <h3 className="text-base font-bold text-gray-900 dark:text-white">
-                Add Person to Unified Billing Sheet
-              </h3>
-              <p className="mt-1 text-xs text-gray-500">
-                Add an internal faculty member, external moderator, or visiting examiner.
-              </p>
-
-              <div className="mt-4 space-y-3 text-xs">
-                <div>
-                  <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                    Role Category
-                  </label>
-                  <select
-                    value={newPersonForm.roleType}
-                    onChange={(e) =>
-                      setNewPersonForm({
-                        ...newPersonForm,
-                        roleType: e.target.value as BillRoleType,
-                      })
-                    }
-                    className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  >
-                    <option value="supervisor">College Supervisor / Faculty</option>
-                    <option value="examiner">Theory Examiner</option>
-                    <option value="moderator">Internal Moderator</option>
-                    <option value="external">External Visiting Moderator (Other College)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                    Full Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={newPersonForm.name}
-                    onChange={(e) =>
-                      setNewPersonForm({ ...newPersonForm, name: e.target.value })
-                    }
-                    placeholder="Prof. / Dr. Full Name"
-                    className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                    Email Address *
-                  </label>
-                  <input
-                    type="email"
-                    value={newPersonForm.email}
-                    onChange={(e) =>
-                      setNewPersonForm({ ...newPersonForm, email: e.target.value })
-                    }
-                    placeholder="e.g. examiner.moderator@gmail.com"
-                    className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  />
-                  <span className="text-[10px] text-gray-500">
-                    Required for sending the claim link directly to their personal inbox.
-                  </span>
-                </div>
-
-                {newPersonForm.roleType === "external" ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        Visiting College Name
-                      </label>
-                      <input
-                        type="text"
-                        value={newPersonForm.collegeName}
-                        onChange={(e) =>
-                          setNewPersonForm({ ...newPersonForm, collegeName: e.target.value })
-                        }
-                        placeholder="e.g. Vartak CoE"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        City
-                      </label>
-                      <input
-                        type="text"
-                        value={newPersonForm.city}
-                        onChange={(e) =>
-                          setNewPersonForm({ ...newPersonForm, city: e.target.value })
-                        }
-                        placeholder="e.g. Vasai / Mumbai"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        Department
-                      </label>
-                      <input
-                        type="text"
-                        value={newPersonForm.department}
-                        onChange={(e) =>
-                          setNewPersonForm({ ...newPersonForm, department: e.target.value })
-                        }
-                        placeholder="e.g. Pharmaceutics"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        Employee Code
-                      </label>
-                      <input
-                        type="text"
-                        value={newPersonForm.employeeCode}
-                        onChange={(e) =>
-                          setNewPersonForm({ ...newPersonForm, employeeCode: e.target.value })
-                        }
-                        placeholder="e.g. EMP102"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* External Visiting Moderator: TA, CAP & Moderation Papers */}
-                {newPersonForm.roleType === "external" && (
-                  <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 space-y-2 dark:border-sky-900/50 dark:bg-sky-950/20">
-                    <span className="font-bold text-sky-950 dark:text-sky-300">
-                      External Visiting Moderator Particulars (TA + CAP)
-                    </span>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                          Days Travelled to College (TA) *
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={newPersonForm.travelDays ?? 1}
-                          onChange={(e) =>
-                            setNewPersonForm({
-                              ...newPersonForm,
-                              travelDays: Math.max(0, Number(e.target.value)),
-                            })
-                          }
-                          placeholder="e.g. 1, 2, 3..."
-                          className="mt-1 w-full rounded-lg border border-sky-300 bg-white p-2 text-center font-bold text-sky-900 outline-none dark:border-sky-700 dark:bg-gray-800 dark:text-sky-200"
-                        />
-                        <span className="text-[10px] text-sky-700 dark:text-sky-400">
-                          {newPersonForm.travelDays || 0} day(s) @ ₹{billingRates.travelAllowanceRate}/d = ₹{((newPersonForm.travelDays || 0) * billingRates.travelAllowanceRate).toLocaleString()}
-                        </span>
-                      </div>
-
-                      <div>
-                        <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                          CAP Attendance Days *
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={newPersonForm.capDays ?? 1}
-                          onChange={(e) =>
-                            setNewPersonForm({
-                              ...newPersonForm,
-                              capDays: Math.max(0, Number(e.target.value)),
-                            })
-                          }
-                          placeholder="e.g. 1, 2..."
-                          className="mt-1 w-full rounded-lg border border-purple-300 bg-white p-2 text-center font-bold text-purple-900 outline-none dark:border-purple-700 dark:bg-gray-800 dark:text-purple-200"
-                        />
-                        <span className="text-[10px] text-purple-700 dark:text-purple-400">
-                          {newPersonForm.capDays || 0} day(s) @ ₹{billingRates.capAllowanceRate}/d = ₹{((newPersonForm.capDays || 0) * billingRates.capAllowanceRate).toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        Travel Dates (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={newPersonForm.travelDates}
-                        onChange={(e) =>
-                          setNewPersonForm({
-                            ...newPersonForm,
-                            travelDates: e.target.value,
-                          })
-                        }
-                        placeholder="e.g. 12/05, 14/05, 16/05"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                        No. of Papers Moderated *
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="500"
-                        value={newPersonForm.paperCount ?? 30}
-                        onChange={(e) =>
-                          setNewPersonForm({
-                            ...newPersonForm,
-                            paperCount: Math.max(0, Number(e.target.value)),
-                          })
-                        }
-                        placeholder="e.g. 30"
-                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                      />
-                      <span className="text-[10px] text-gray-500">
-                        @ ₹{billingRates.moderationRate}/paper
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Internal Moderator: Papers & CAP only (NO Travel Allowance) */}
-                {newPersonForm.roleType === "moderator" && (
-                  <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-3 space-y-2 dark:border-purple-900/50 dark:bg-purple-950/20">
-                    <span className="font-bold text-purple-950 dark:text-purple-300">
-                      Internal Moderator Particulars (Internal College Staff - No TA)
-                    </span>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                          No. of Papers Moderated *
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="500"
-                          value={newPersonForm.paperCount ?? 30}
-                          onChange={(e) =>
-                            setNewPersonForm({
-                              ...newPersonForm,
-                              paperCount: Math.max(0, Number(e.target.value)),
-                            })
-                          }
-                          placeholder="e.g. 30"
-                          className="mt-1 w-full rounded-lg border border-gray-300 bg-white p-2 outline-none dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                        />
-                        <span className="text-[10px] text-gray-500">
-                          @ ₹{billingRates.moderationRate}/paper
-                        </span>
-                      </div>
-
-                      <div>
-                        <label className="block font-semibold text-gray-700 dark:text-gray-300">
-                          CAP Attendance Days
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={newPersonForm.capDays ?? 1}
-                          onChange={(e) =>
-                            setNewPersonForm({
-                              ...newPersonForm,
-                              capDays: Math.max(0, Number(e.target.value)),
-                            })
-                          }
-                          placeholder="e.g. 1"
-                          className="mt-1 w-full rounded-lg border border-purple-300 bg-white p-2 text-center font-bold text-purple-900 outline-none dark:border-purple-700 dark:bg-gray-800 dark:text-purple-200"
-                        />
-                        <span className="text-[10px] text-purple-700 dark:text-purple-400">
-                          @ ₹{billingRates.capAllowanceRate}/day
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-5 flex items-center justify-end gap-2">
-                <button
-                  onClick={() => setShowAddPersonModal(false)}
-                  className="rounded-lg border border-gray-300 px-3.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleAddPerson}
-                  className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                >
-                  Add to Sheet
-                </button>
+                    {pill.label}
+                  </button>
+                ))}
               </div>
             </div>
-          </div>
+
+            {/* ============================================================== */}
+            {/* BATCH ACTION BAR (STICKY/PROMINENT FOR "ONE OR MORE THAN ONE")  */}
+            {/* ============================================================== */}
+            <div className="flex flex-col gap-3 rounded-xl border border-gray-200 bg-gray-50/80 p-3 shadow-xs dark:border-gray-800 dark:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div className="text-xs">
+                  <span className="font-semibold text-gray-900 dark:text-white">
+                    {selectedRows.length}
+                  </span>{" "}
+                  <span className="text-gray-500 dark:text-gray-400">selected</span>
+                  {selectedRows.length > 0 && (
+                    <>
+                      <span className="ml-2 font-semibold text-emerald-700 dark:text-emerald-400">
+                        • Cumulative: ₹ {selectedTotalSum.toLocaleString()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBillingRows((prev) =>
+                            prev.map((r) => (r.selected ? { ...r, selected: false } : r))
+                          )
+                        }
+                        className="ml-2 text-[11px] font-medium text-gray-500 hover:text-red-600 underline cursor-pointer"
+                        title="Deselect all selected staff"
+                      >
+                        Clear selection
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2">
+
+                {/* ⚡ 1-Click Approve Selected Claims */}
+                {selectedRows.some((r) => r.claimStatus === "SUBMITTED") && (
+                  <button
+                    onClick={handleBatchApproveSelected}
+                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-theme-xs transition-all hover:bg-emerald-700 cursor-pointer"
+                    title="1-Click Approve all selected submitted claims and dispatch official emails"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    <span>
+                      Approve Selected ({selectedRows.filter((r) => r.claimStatus === "SUBMITTED").length})
+                    </span>
+                  </button>
+                )}
+
+                {/* ⛔ Stop Selected Claim Links */}
+                {selectedRows.some((r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)) && (
+                  <button
+                    type="button"
+                    onClick={handleBatchStopLinks}
+                    className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 shadow-xs transition-all hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300 cursor-pointer"
+                    title="Stop active claim links for selected faculty members"
+                  >
+                    <Ban className="size-3.5 text-red-600" />
+                    <span>
+                      Stop Links ({selectedRows.filter((r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)).length})
+                    </span>
+                  </button>
+                )}
+
+                {/* ✉️ Send Mail to Staff to Fill Data */}
+                <button
+                  type="button"
+                  onClick={() => handleOpenSendEmailModal()}
+                  className="flex items-center gap-1.5 rounded-lg bg-brand-500 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-brand-600 cursor-pointer"
+                  title={
+                    selectedRows.length > 0
+                      ? `Send claim link to ${selectedRows.length} selected staff`
+                      : `Send claim link to all ${filteredRows.length} staff in current table view (*)`
+                  }
+                >
+                  <Mail className="size-3.5" />
+                  <span>
+                    Send Claim Mail{" "}
+                    {selectedRows.length > 0
+                      ? `(${selectedRows.length} Selected)`
+                      : `(All * - ${filteredRows.length})`}
+                  </span>
+                </button>
+
+                {/* 📊 Download Responses Excel */}
+                <button
+                  type="button"
+                  onClick={handleExportStaffResponsesExcel}
+                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 cursor-pointer transition hover:border-emerald-500"
+                  title={
+                    selectedRows.length > 0
+                      ? `Download Excel register for ${selectedRows.length} selected staff member(s)`
+                      : `Download Excel register for ${filteredRows.length} records in current DataTable view`
+                  }
+                >
+                  <FileSpreadsheet className="size-3.5 text-emerald-600" />
+                  <span>
+                    Download Excel{" "}
+                    {selectedRows.length > 0
+                      ? `(${selectedRows.length} Selected)`
+                      : `(${filteredRows.length})`}
+                  </span>
+                </button>
+
+                {/* 💾 Batch Save Button */}
+                <button
+                  onClick={handleBatchSave}
+                  disabled={selectedRows.length === 0}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-emerald-700 disabled:opacity-40"
+                >
+                  <Save className="size-3.5" />
+                  <span>Save ({selectedRows.length})</span>
+                </button>
+
+                {/* 🖨️ Batch Print Button */}
+                <button
+                  onClick={handleBatchPrint}
+                  disabled={selectedRows.length === 0}
+                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 disabled:opacity-40"
+                >
+                  <Printer className="size-3.5 text-gray-500" />
+                  <span>Print ({selectedRows.length})</span>
+                </button>
+
+                {/* 🏷️ Bulk Price Set Dropdown */}
+                <div className="relative">
+                  <button
+                    onClick={() => setShowPriceSetDropdown(!showPriceSetDropdown)}
+                    className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                    title="Apply a Price Set in bulk to selected faculty"
+                  >
+                    <Layers className="size-3.5 text-gray-500" />
+                    <span>Price Set: {activePriceSet.name.split(" ")[0]}</span>
+                    <ChevronDown className="size-3" />
+                  </button>
+
+                  {showPriceSetDropdown && (
+                    <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800">
+                      <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                        Apply Price Set ({selectedRows.length > 0 ? `${selectedRows.length} Selected` : "All Faculty"})
+                      </div>
+                      <div className="space-y-1 text-xs">
+                        {priceSets.map((s) => (
+                          <button
+                            key={s.id}
+                            onClick={() => handleBulkAssignPriceSet(s.id)}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium transition-all ${activePriceSet.id === s.id
+                              ? "bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400"
+                              : "text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-700"
+                              }`}
+                          >
+                            <div>
+                              <div className="font-semibold flex items-center gap-1.5">
+                                <span>{s.name}</span>
+                                {s.isDefault && <span className="text-[10px] text-amber-500">★</span>}
+                              </div>
+                              <div className="text-[10px] text-gray-400">
+                                Sr ₹{s.seniorSupRate} • Jr ₹{s.juniorSupRate} • Theory ₹{s.theoryAssessmentRate}
+                              </div>
+                            </div>
+                            <span className={`text-[10px] font-semibold ${s.showPricingToStaff ? "text-emerald-600" : "text-amber-600"}`}>
+                              {s.showPricingToStaff ? "Visible" : "Hidden"}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 👁️ Quick Faculty Pricing Visibility Toggle */}
+                <button
+                  onClick={handleToggleStaffPricingVisibility}
+                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                  title="Toggle whether faculty sees pricing calculations and amounts on their claim forms"
+                >
+                  {activePriceSet.showPricingToStaff ? (
+                    <>
+                      <Eye className="size-3.5 text-emerald-600" />
+                      <span>Pricing: Visible</span>
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="size-3.5 text-amber-600" />
+                      <span>Pricing: Hidden</span>
+                    </>
+                  )}
+                </button>
+
+              </div>
+            </div>
+
+            {/* ============================================================== */}
+            {/* FACULTY BILLING DATA TABLE (SORTING, FILTERING, PAGINATION)     */}
+            {/* ============================================================== */}
+            <div className="overflow-x-auto rounded-xl shadow-sm">
+              <DataTable
+                data={filteredRows}
+                columns={columns}
+                searchKeys={[
+                  "name",
+                  "department",
+                  "employeeCode",
+                  "email",
+                  "collegeName",
+                  "bankAccNo",
+                  "claimStatus",
+                ]}
+                pageSizeOptions={[10, 20, 50, 100, 200]}
+                defaultPageSize={50}
+              />
+            </div>
+          </>
         )}
+
 
         {/* ============================================================== */}
         {/* MODAL 3: ADMIN REVIEW & CORRECTION MODAL                         */}
@@ -3841,6 +3815,11 @@ export default function Billing() {
             onSaveCorrections={handleSaveReviewCorrections}
             onApprove={handleApproveClaim}
             onPreviewPdf={(claim) => handleOpenPdfModal(claim)}
+            onResendLink={(claim) => {
+              const matchedRow = billingRows.find((r) => r.id === claim.staffId || r.staffId === claim.staffId || (r.claimId && r.claimId === claim.id));
+              setActiveReviewClaim(null);
+              handleOpenSendEmailModal(matchedRow);
+            }}
             onClose={() => setActiveReviewClaim(null)}
           />
         )}
@@ -3859,173 +3838,201 @@ export default function Billing() {
         {/* ============================================================== */}
         {/* MODAL 5: SEND CLAIM LINKS TO FACULTY (WITH COPY & TEST LINKS)    */}
         {/* ============================================================== */}
-        {showSendEmailModal && (
-          <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-6 pt-3 sm:pt-6">
-            <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl dark:bg-gray-900">
-              <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
-                <div className="flex items-center gap-3">
-                  <div className="flex size-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-                    <Mail className="size-5" />
+        {showSendEmailModal &&
+          createPortal(
+            <div
+              className="swal-modal-overlay transition-opacity duration-200"
+              style={{
+                position: "fixed",
+                inset: 0,
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                width: "100vw",
+                height: "100vh",
+                zIndex: 999999,
+                backgroundColor: "rgba(15, 23, 42, 0.75)",
+                backdropFilter: "blur(4px)",
+                WebkitBackdropFilter: "blur(4px)",
+                overflowY: "auto",
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "center",
+                padding: "1rem",
+                boxSizing: "border-box",
+              }}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setShowSendEmailModal(false);
+              }}
+            >
+              <div
+                className="relative z-10 my-4 sm:my-8 flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
+                  <div className="flex items-center gap-3">
+                    <div className="flex size-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                      <Mail className="size-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-gray-900 dark:text-white">
+                        Faculty Remuneration Claim Links Dispatched
+                      </h2>
+                      <p className="text-xs text-gray-500">
+                        Email links have been generated for {sentLinksList.length} faculty member(s) to submit their remuneration claims.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                      Faculty Remuneration Claim Links Dispatched
-                    </h2>
-                    <p className="text-xs text-gray-500">
-                      Email links have been generated for {sentLinksList.length} faculty member(s) to submit their remuneration claims.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleDispatchAllEmailsViaServer}
-                    disabled={isSendingBatchEmail}
-                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    <Send className="size-3.5" />
-                    <span>{isSendingBatchEmail ? "Dispatching via Server..." : "Send All Emails (SMTP)"}</span>
-                  </button>
-                  <button
-                    onClick={() => setShowSendEmailModal(false)}
-                    className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
-                  >
-                    <X className="size-5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Instructions Banner */}
-              <div className="border-b border-indigo-100 bg-indigo-50/70 px-6 py-3 text-xs text-indigo-900 dark:border-indigo-950 dark:bg-indigo-950/30 dark:text-indigo-200">
-                <p className="font-semibold">
-                  ✉️ Email dispatched to staff with secure claim link:
-                </p>
-                <p className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                  Faculty will click the link, confirm duties, enter evaluated subject components and bank details. Once submitted, their data appears here for your review and approval. Once approved, their link is permanently locked with "Your response has been approved".
-                </p>
-              </div>
-
-              {/* List of Sent Links */}
-              <div className="flex-1 overflow-y-auto p-6">
-                <div className="space-y-3">
-                  {sentLinksList.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3.5 text-xs dark:border-gray-800 dark:bg-gray-800/40 sm:flex-row sm:items-center sm:justify-between"
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleDispatchAllEmailsViaServer}
+                      disabled={isSendingBatchEmail}
+                      className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-gray-900 dark:text-white">
-                            {item.name}
-                          </span>
-                          {!item.email && (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                              ⚠️ Email Missing
-                            </span>
-                          )}
-                        </div>
+                      <Send className="size-3.5" />
+                      <span>{isSendingBatchEmail ? "Dispatching via Server..." : "Send All Emails (SMTP)"}</span>
+                    </button>
+                    <button
+                      onClick={() => setShowSendEmailModal(false)}
+                      className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
+                    >
+                      <X className="size-5" />
+                    </button>
+                  </div>
+                </div>
 
-                        {/* Editable recipient email */}
-                        <div className="mt-1 flex items-center gap-1.5">
-                          <Mail className="size-3.5 text-gray-400 shrink-0" />
-                          <input
-                            type="email"
-                            value={item.email}
-                            onChange={(e) => handleUpdateSentEmail(idx, e.target.value)}
-                            placeholder="Enter recipient email address..."
-                            className={`w-full max-w-sm rounded border px-2 py-1 text-xs outline-none transition-colors ${!item.email
+                {/* Instructions Banner */}
+                <div className="border-b border-indigo-100 bg-indigo-50/70 px-6 py-3 text-xs text-indigo-900 dark:border-indigo-950 dark:bg-indigo-950/30 dark:text-indigo-200">
+                  <p className="font-semibold">
+                    ✉️ Email dispatched to staff with secure claim link:
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                    Faculty will click the link, confirm duties, enter evaluated subject components and bank details. Once submitted, their data appears here for your review and approval. Once approved, their link is permanently locked with "Your response has been approved".
+                  </p>
+                </div>
+
+                {/* List of Sent Links */}
+                <div className="flex-1 overflow-y-auto p-6">
+                  <div className="space-y-3">
+                    {sentLinksList.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3.5 text-xs dark:border-gray-800 dark:bg-gray-800/40 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-gray-900 dark:text-white">
+                              {item.name}
+                            </span>
+                            {!item.email && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                ⚠️ Email Missing
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Editable recipient email */}
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <Mail className="size-3.5 text-gray-400 shrink-0" />
+                            <input
+                              type="email"
+                              value={item.email}
+                              onChange={(e) => handleUpdateSentEmail(idx, e.target.value)}
+                              placeholder="Enter recipient email address..."
+                              className={`w-full max-w-sm rounded border px-2 py-1 text-xs outline-none transition-colors ${!item.email
                                 ? "border-amber-400 bg-amber-50 text-amber-900 placeholder:text-amber-500 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
                                 : "border-gray-300 bg-white text-gray-800 focus:border-indigo-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-                              }`}
-                          />
+                                }`}
+                            />
+                          </div>
+
+                          <div className="mt-1 font-mono text-[10px] text-indigo-600 dark:text-indigo-400 truncate max-w-md">
+                            {item.link}
+                          </div>
                         </div>
 
-                        <div className="mt-1 font-mono text-[10px] text-indigo-600 dark:text-indigo-400 truncate max-w-md">
-                          {item.link}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {/* Send Email via Server (SMTP) */}
-                        <button
-                          onClick={() => handleSendSingleEmailViaServer(item)}
-                          disabled={!item.email || sendingEmailToken === item.token}
-                          className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold shadow-xs ${
-                            item.email
+                        <div className="flex flex-wrap items-center gap-2">
+                          {/* Send Email via Server (SMTP) */}
+                          <button
+                            onClick={() => handleSendSingleEmailViaServer(item)}
+                            disabled={!item.email || sendingEmailToken === item.token}
+                            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold shadow-xs ${item.email
                               ? "bg-indigo-600 text-white hover:bg-indigo-700"
                               : "bg-gray-200 text-gray-400 cursor-not-allowed dark:bg-gray-700 dark:text-gray-500"
-                          }`}
-                          title={item.email ? `Send email via system SMTP to ${item.email}` : "Please enter email first"}
-                        >
-                          <Send className="size-3.5" />
-                          <span>{sendingEmailToken === item.token ? "Sending..." : "Send Email"}</span>
-                        </button>
+                              }`}
+                            title={item.email ? `Send email via system SMTP to ${item.email}` : "Please enter email first"}
+                          >
+                            <Send className="size-3.5" />
+                            <span>{sendingEmailToken === item.token ? "Sending..." : "Send Email"}</span>
+                          </button>
 
-                        {/* Send Email via Mailto (Fallback) */}
-                        <a
-                          href={item.email ? getMailtoUrl(item) : undefined}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-600 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                          title="Open in desktop mail app"
-                        >
-                          <Mail className="size-3" />
-                          <span>Mail App</span>
-                        </a>
+                          {/* Send Email via Mailto (Fallback) */}
+                          <a
+                            href={item.email ? getMailtoUrl(item) : undefined}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-600 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                            title="Open in desktop mail app"
+                          >
+                            <Mail className="size-3" />
+                            <span>Mail App</span>
+                          </a>
 
-                        {/* Copy Link & Message */}
-                        <button
-                          onClick={() => {
-                            const textToCopy = `To: ${item.email || item.name}\nSubject: Remuneration Claim Form - ${collegeInfo.name || "VIVA Institute of Technology"
-                              }\n\nClaim Link: ${item.link}`;
-                            navigator.clipboard.writeText(textToCopy);
-                            Swal.fire({
-                              toast: true,
-                              position: "top-end",
-                              icon: "success",
-                              title: `Copied email text & link for ${item.name}!`,
-                              showConfirmButton: false,
-                              timer: 1800,
-                            });
-                          }}
-                          className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                          title="Copy message and link to clipboard"
-                        >
-                          <Copy className="size-3.5" />
-                          <span>Copy</span>
-                        </button>
+                          {/* Copy Link & Message */}
+                          <button
+                            onClick={() => {
+                              const textToCopy = `To: ${item.email || item.name}\nSubject: Remuneration Claim Form - ${collegeInfo.name || "Exam Section"
+                                }\n\nClaim Link: ${item.link}`;
+                              navigator.clipboard.writeText(textToCopy);
+                              Swal.fire({
+                                icon: "success",
+                                title: "Copied to Clipboard",
+                                text: `Copied email text & link for ${item.name}!`,
+                                showConfirmButton: false,
+                                timer: 1500,
+                              });
+                            }}
+                            className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                            title="Copy message and link to clipboard"
+                          >
+                            <Copy className="size-3.5" />
+                            <span>Copy</span>
+                          </button>
 
-                        {/* Open in New Tab to Test */}
-                        <a
-                          href={item.link}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
-                          title="Open the claim form in a new tab"
-                        >
-                          <ExternalLink className="size-3.5" />
-                          <span>Open</span>
-                        </a>
+                          {/* Open in New Tab to Test */}
+                          <a
+                            href={item.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+                            title="Open the claim form in a new tab"
+                          >
+                            <ExternalLink className="size-3.5" />
+                            <span>Open</span>
+                          </a>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                </div>
+
+                {/* Modal Footer */}
+                <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3.5 dark:border-gray-800">
+                  <span className="text-xs text-gray-500">
+                    Total Dispatched: {sentLinksList.length} Faculty
+                  </span>
+                  <button
+                    onClick={() => setShowSendEmailModal(false)}
+                    className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    Done
+                  </button>
                 </div>
               </div>
-
-              {/* Modal Footer */}
-              <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3.5 dark:border-gray-800">
-                <span className="text-xs text-gray-500">
-                  Total Dispatched: {sentLinksList.length} Faculty
-                </span>
-                <button
-                  onClick={() => setShowSendEmailModal(false)}
-                  className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body
+          )}
 
         {/* ============================================================== */}
         {/* MODAL 6: REMUNERATION PRICE SETS & PRICING SETTINGS MODAL      */}

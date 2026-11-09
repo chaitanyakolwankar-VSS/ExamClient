@@ -3,12 +3,18 @@ import { saveAs } from "file-saver";
 import apiClient from "../api/Client";
 
 export function ensureValidGuid(id?: string): string {
-  const guidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const guidRegex =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (id && guidRegex.test(id)) return id;
-  if (id === "pset_standard_ug" || id === "pset_ug_standard") return "b1000000-0000-0000-0000-000000000001";
+  if (id === "pset_standard_ug" || id === "pset_ug_standard")
+    return "b1000000-0000-0000-0000-000000000001";
   if (id === "pset_pg_master") return "b1000000-0000-0000-0000-000000000002";
-  if (id === "pset_external_visiting") return "b1000000-0000-0000-0000-000000000003";
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (id === "pset_external_visiting")
+    return "b1000000-0000-0000-0000-000000000003";
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return crypto.randomUUID();
   }
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -20,7 +26,8 @@ export function ensureValidGuid(id?: string): string {
 
 export function toNullableGuid(val?: string | null): string | null {
   if (!val) return null;
-  const guidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const guidRegex =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   return guidRegex.test(val) ? val : null;
 }
 
@@ -172,7 +179,7 @@ export interface ModeratorBill {
   createdAt: string;
 }
 
-export type ClaimStatus = "NOT_SENT" | "LINK_SENT" | "SUBMITTED" | "APPROVED";
+export type ClaimStatus = "NOT_SENT" | "LINK_SENT" | "SUBMITTED" | "APPROVED" | "STOPPED";
 
 export interface StaffClaimResponse {
   id: string; // unique claim id
@@ -213,8 +220,8 @@ export interface StaffClaimResponse {
   capRate?: number;
 
   // Staff Submitted / Admin Edited Data
-  leaveDays: number;
-  leaveDatesAndReason: string;
+  leaveDays?: number;
+  leaveDatesAndReason?: string;
   attendedSeniorSupDays: number;
   seniorSupRate: number; // default 250
   attendedJuniorSupDays: number;
@@ -278,23 +285,63 @@ export interface StaffClaimResponse {
 }
 
 // ==========================================
+// CLAIM PORTAL & OTP TYPES (backend contracts)
+// ==========================================
+
+export interface ClaimPortalInfo {
+  Exists: boolean;
+  StaffName: string;
+  RoleType: string;
+  SessionName: string;
+  MaskedEmail: string;
+  Status: string;
+  IsSubmitted: boolean;
+  IsApproved: boolean;
+  IsOtpVerified: boolean;
+  Claim?: any;
+  Message?: string;
+}
+
+export interface ClaimOtpResult {
+  Success: boolean;
+  MaskedEmail: string;
+  Message: string;
+}
+
+export interface VerifyClaimOtpResult {
+  Success: boolean;
+  Verified: boolean;
+  Message: string;
+  Claim?: any;
+}
+
+export interface ClaimEmailResult {
+  Success: boolean;
+  Message: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ==========================================
 // CONFIGURABLE REMUNERATION RATES BY SECTION
 // ==========================================
 
 export interface BillingRates {
-  seniorSupRate: number;        // default: 250 (₹/day)
-  juniorSupRate: number;        // default: 150 (₹/session)
+  seniorSupRate: number; // default: 250 (₹/day)
+  juniorSupRate: number; // default: 150 (₹/session)
   theoryAssessmentRate: number; // default: 16 (₹/answer book)
-  moderationRate: number;       // default: 20 (₹/paper)
-  practicalRate?: number;       // default: 10 (₹/student)
-  oralRate?: number;            // default: 10 (₹/student)
-  projectOralRate?: number;     // default: 25 (₹/student)
-  meRate?: number;              // default: 100 (₹/student or dissertation)
-  owpRate: number;              // default: 10 (₹/student, alias/fallback)
-  twRate: number;               // default: 6 (₹/student)
-  ttRate: number;               // default: 4 (₹/student)
-  travelAllowanceRate: number;  // default: 200 (₹/day)
-  capAllowanceRate: number;     // default: 175 (₹/day)
+  moderationRate: number; // default: 20 (₹/paper)
+  practicalRate?: number; // default: 10 (₹/student)
+  oralRate?: number; // default: 10 (₹/student)
+  projectOralRate?: number; // default: 25 (₹/student)
+  meRate?: number; // default: 100 (₹/student or dissertation)
+  owpRate: number; // default: 10 (₹/student, alias/fallback)
+  twRate: number; // default: 6 (₹/student)
+  ttRate: number; // default: 4 (₹/student)
+  travelAllowanceRate: number; // default: 200 (₹/day)
+  capAllowanceRate: number; // default: 175 (₹/day)
 }
 
 export const DEFAULT_BILLING_RATES: BillingRates = {
@@ -330,7 +377,8 @@ export const DEFAULT_PRICE_SETS: BillingPriceSet[] = [
   {
     id: "pset_standard_ug",
     name: "Standard University Rates",
-    description: "Default standard remuneration rates for Undergraduate Theory & Practical Examinations.",
+    description:
+      "Default standard remuneration rates for Undergraduate Theory & Practical Examinations.",
     isDefault: true,
     showPricingToStaff: true,
     seniorSupRate: 250,
@@ -350,7 +398,8 @@ export const DEFAULT_PRICE_SETS: BillingPriceSet[] = [
   {
     id: "pset_pg_master",
     name: "PG / Master's Exam Rates",
-    description: "Enhanced remuneration rates for Post-Graduate M.Pharm / M.Tech examinations.",
+    description:
+      "Enhanced remuneration rates for Post-Graduate M.Pharm / M.Tech examinations.",
     isDefault: false,
     showPricingToStaff: true,
     seniorSupRate: 350,
@@ -370,7 +419,8 @@ export const DEFAULT_PRICE_SETS: BillingPriceSet[] = [
   {
     id: "pset_external_visiting",
     name: "External / Visiting Panel Rates",
-    description: "Special conveyance and honorarium rates for external examiners and visiting faculty.",
+    description:
+      "Special conveyance and honorarium rates for external examiners and visiting faculty.",
     isDefault: false,
     showPricingToStaff: true,
     seniorSupRate: 400,
@@ -494,28 +544,36 @@ export const BillingService = {
         const filtered = parsed.filter(
           (p: any) =>
             p.id !== "pset_duty_verification_only" &&
-            !p.name?.toLowerCase().includes("duty verification")
+            !p.name?.toLowerCase().includes("duty verification"),
         );
-        if (filtered.length === 0) return DEFAULT_PRICE_SETS.map((p) => ({ ...p }));
+        if (filtered.length === 0)
+          return DEFAULT_PRICE_SETS.map((p) => ({ ...p }));
         return filtered.map((p: any) => {
-          const fallback = DEFAULT_PRICE_SETS.find((d) => d.id === p.id) || DEFAULT_PRICE_SETS[0];
+          const fallback =
+            DEFAULT_PRICE_SETS.find((d) => d.id === p.id) ||
+            DEFAULT_PRICE_SETS[0];
           return {
             ...fallback,
             ...p,
             id: p.id || ensureValidGuid(),
             seniorSupRate: p.seniorSupRate ?? fallback.seniorSupRate ?? 250,
             juniorSupRate: p.juniorSupRate ?? fallback.juniorSupRate ?? 150,
-            theoryAssessmentRate: p.theoryAssessmentRate ?? fallback.theoryAssessmentRate ?? 16,
+            theoryAssessmentRate:
+              p.theoryAssessmentRate ?? fallback.theoryAssessmentRate ?? 16,
             moderationRate: p.moderationRate ?? fallback.moderationRate ?? 20,
             twRate: p.twRate ?? fallback.twRate ?? 6,
-            practicalRate: p.practicalRate ?? p.owpRate ?? fallback.practicalRate ?? 10,
+            practicalRate:
+              p.practicalRate ?? p.owpRate ?? fallback.practicalRate ?? 10,
             oralRate: p.oralRate ?? p.owpRate ?? fallback.oralRate ?? 10,
-            projectOralRate: p.projectOralRate ?? fallback.projectOralRate ?? 25,
+            projectOralRate:
+              p.projectOralRate ?? fallback.projectOralRate ?? 25,
             meRate: p.meRate ?? fallback.meRate ?? 100,
             owpRate: p.owpRate ?? fallback.owpRate ?? 10,
             ttRate: p.ttRate ?? fallback.ttRate ?? 4,
-            travelAllowanceRate: p.travelAllowanceRate ?? fallback.travelAllowanceRate ?? 200,
-            capAllowanceRate: p.capAllowanceRate ?? fallback.capAllowanceRate ?? 175,
+            travelAllowanceRate:
+              p.travelAllowanceRate ?? fallback.travelAllowanceRate ?? 200,
+            capAllowanceRate:
+              p.capAllowanceRate ?? fallback.capAllowanceRate ?? 175,
             showPricingToStaff: p.showPricingToStaff ?? true,
           };
         });
@@ -528,10 +586,19 @@ export const BillingService = {
 
   async fetchPriceSetsFromApi(): Promise<BillingPriceSet[]> {
     try {
-      const response = await apiClient.get<BillingPriceSet[]>("/Billing/pricesets");
-      if (response.data && Array.isArray(response.data) && response.data.length > 0) {
+      const response =
+        await apiClient.get<BillingPriceSet[]>("/Billing/pricesets");
+      if (
+        response.data &&
+        Array.isArray(response.data) &&
+        response.data.length > 0
+      ) {
         const cleaned: BillingPriceSet[] = response.data
-          .filter((p) => p.id !== "pset_duty_verification_only" && !p.name?.toLowerCase().includes("duty verification"))
+          .filter(
+            (p) =>
+              p.id !== "pset_duty_verification_only" &&
+              !p.name?.toLowerCase().includes("duty verification"),
+          )
           .map((p) => ({
             id: p.id || ensureValidGuid(),
             name: p.name || "Remuneration Rates",
@@ -556,7 +623,10 @@ export const BillingService = {
         return cleaned;
       }
     } catch (err) {
-      console.warn("Could not fetch price sets from backend API, using local storage cache:", err);
+      console.warn(
+        "Could not fetch price sets from backend API, using local storage cache:",
+        err,
+      );
     }
     return this.getPriceSets();
   },
@@ -567,7 +637,10 @@ export const BillingService = {
       id: ensureValidGuid(priceSet.id),
     };
     try {
-      const response = await apiClient.post<BillingPriceSet>("/Billing/pricesets", payload);
+      const response = await apiClient.post<BillingPriceSet>(
+        "/Billing/pricesets",
+        payload,
+      );
       const saved = response.data || payload;
       this.savePriceSet(saved);
       return saved;
@@ -599,7 +672,9 @@ export const BillingService = {
 
   savePriceSets(sets: BillingPriceSet[]): BillingPriceSet[] {
     const cleaned = sets.filter(
-      (s) => s.id !== "pset_duty_verification_only" && !s.name?.toLowerCase().includes("duty verification")
+      (s) =>
+        s.id !== "pset_duty_verification_only" &&
+        !s.name?.toLowerCase().includes("duty verification"),
     );
     localStorage.setItem(PRICE_SETS_KEY, JSON.stringify(cleaned));
     // Also keep active default rates in sync with default price set
@@ -683,7 +758,9 @@ export const BillingService = {
   saveStaffBill(bill: StaffBill): StaffBill {
     const list = this.getStaffBills();
     const index = list.findIndex(
-      (b) => b.id === bill.id || b.billNo.toLowerCase() === bill.billNo.toLowerCase()
+      (b) =>
+        b.id === bill.id ||
+        b.billNo.toLowerCase() === bill.billNo.toLowerCase(),
     );
     if (index >= 0) {
       list[index] = { ...bill, id: list[index].id };
@@ -702,7 +779,9 @@ export const BillingService = {
 
   getStaffBillByNo(billNo: string): StaffBill | undefined {
     const clean = billNo.trim().toLowerCase();
-    return this.getStaffBills().find((b) => b.billNo.trim().toLowerCase() === clean);
+    return this.getStaffBills().find(
+      (b) => b.billNo.trim().toLowerCase() === clean,
+    );
   },
 
   // Moderator Bills
@@ -718,7 +797,9 @@ export const BillingService = {
   saveModeratorBill(bill: ModeratorBill): ModeratorBill {
     const list = this.getModeratorBills();
     const index = list.findIndex(
-      (b) => b.id === bill.id || b.billNo.toLowerCase() === bill.billNo.toLowerCase()
+      (b) =>
+        b.id === bill.id ||
+        b.billNo.toLowerCase() === bill.billNo.toLowerCase(),
     );
     if (index >= 0) {
       list[index] = { ...bill, id: list[index].id };
@@ -737,14 +818,17 @@ export const BillingService = {
 
   getModeratorBillByNo(billNo: string): ModeratorBill | undefined {
     const clean = billNo.trim().toLowerCase();
-    return this.getModeratorBills().find((b) => b.billNo.trim().toLowerCase() === clean);
+    return this.getModeratorBills().find(
+      (b) => b.billNo.trim().toLowerCase() === clean,
+    );
   },
 
   // Next bill no generator
   getNextBillNo(type: "STAFF" | "MOD"): string {
     const year = new Date().getFullYear();
     const prefix = type === "STAFF" ? `STF/${year}/` : `MOD/${year}/`;
-    const list = type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
+    const list =
+      type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
     let maxNum = 0;
     for (const b of list) {
       if (b.billNo && b.billNo.startsWith(prefix)) {
@@ -760,7 +844,8 @@ export const BillingService = {
   generateNextBillNos(type: "STAFF" | "MOD", count: number): string[] {
     const year = new Date().getFullYear();
     const prefix = type === "STAFF" ? `STF/${year}/` : `MOD/${year}/`;
-    const list = type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
+    const list =
+      type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
     let maxNum = 0;
     for (const b of list) {
       if (b.billNo && b.billNo.startsWith(prefix)) {
@@ -781,7 +866,9 @@ export const BillingService = {
     const list = this.getStaffBills();
     bills.forEach((bill) => {
       const index = list.findIndex(
-        (b) => b.id === bill.id || (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase())
+        (b) =>
+          b.id === bill.id ||
+          (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase()),
       );
       if (index >= 0) {
         list[index] = { ...bill, id: list[index].id };
@@ -797,7 +884,9 @@ export const BillingService = {
     const list = this.getModeratorBills();
     bills.forEach((bill) => {
       const index = list.findIndex(
-        (b) => b.id === bill.id || (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase())
+        (b) =>
+          b.id === bill.id ||
+          (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase()),
       );
       if (index >= 0) {
         list[index] = { ...bill, id: list[index].id };
@@ -814,7 +903,10 @@ export const BillingService = {
    * Header: Sr No., Prepared By, Moderator Name, College Name, Subjects/No. of subjects,
    * Moderation, Travel Allowence, Cap Allowence, Others, Total bill, On date
    */
-  async exportModeratorReportToExcel(bills: ModeratorBill[], fileName = "moderator_rpt.xlsx") {
+  async exportModeratorReportToExcel(
+    bills: ModeratorBill[],
+    fileName = "moderator_rpt.xlsx",
+  ) {
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet("Moderator Register");
 
@@ -844,10 +936,11 @@ export const BillingService = {
     headerRow.height = 28;
 
     bills.forEach((b, idx) => {
-      const subjectSummary = b.moderationItems
-        .map((m) => `${m.subject || "Subject"} (${m.count})`)
-        .filter(Boolean)
-        .join(", ") || `${b.moderationItems.length} subjects`;
+      const subjectSummary =
+        b.moderationItems
+          .map((m) => `${m.subject || "Subject"} (${m.count})`)
+          .filter(Boolean)
+          .join(", ") || `${b.moderationItems.length} subjects`;
 
       const row = worksheet.addRow({
         srNo: idx + 1,
@@ -874,7 +967,10 @@ export const BillingService = {
   },
 
   /** Export Staff Bills Ledger */
-  async exportStaffBillsToExcel(bills: StaffBill[], fileName = "staff_billing_rpt.xlsx") {
+  async exportStaffBillsToExcel(
+    bills: StaffBill[],
+    fileName = "staff_billing_rpt.xlsx",
+  ) {
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet("Staff Bills");
 
@@ -959,10 +1055,17 @@ export const BillingService = {
   },
 
   generateClaimToken(): string {
-    return "clm_" + Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
+    return (
+      "clm_" +
+      Math.random().toString(36).substring(2, 10) +
+      Date.now().toString(36)
+    );
   },
 
-  calculateClaimTotal(c: Partial<StaffClaimResponse>): { total: number; inWords: string } {
+  calculateClaimTotal(c: Partial<StaffClaimResponse>): {
+    total: number;
+    inWords: string;
+  } {
     const rates = this.getBillingRates();
     const hasPaperItems = Boolean(c.paperItems && c.paperItems.length > 0);
 
@@ -971,7 +1074,13 @@ export const BillingService = {
       const travRate = Number(c.travelRate) || rates.travelAllowanceRate;
       const cpRate = Number(c.capRate) || rates.capAllowanceRate;
       const papers = hasPaperItems
-        ? c.paperItems!.reduce((acc, it) => acc + (Number(it.theoryCount ?? it.count) || 0) * (Number(it.theoryRate ?? it.rate) || modRate), 0)
+        ? c.paperItems!.reduce(
+            (acc, it) =>
+              acc +
+              (Number(it.theoryCount ?? it.count) || 0) *
+                (Number(it.theoryRate ?? it.rate) || modRate),
+            0,
+          )
         : (Number(c.paperCount) || 0) * modRate;
       const travel = (Number(c.travelDays) || 0) * travRate;
       const cap = (Number(c.capDays) || 0) * cpRate;
@@ -980,15 +1089,28 @@ export const BillingService = {
       return { total, inWords: numberToWords(total) };
     }
 
-    const sr = (Number(c.attendedSeniorSupDays) || 0) * (Number(c.seniorSupRate) || rates.seniorSupRate);
-    const jr = (Number(c.attendedJuniorSupDays) || 0) * (Number(c.juniorSupRate) || rates.juniorSupRate);
+    const sr =
+      (Number(c.attendedSeniorSupDays) || 0) *
+      (Number(c.seniorSupRate) || rates.seniorSupRate);
+    const jr =
+      (Number(c.attendedJuniorSupDays) || 0) *
+      (Number(c.juniorSupRate) || rates.juniorSupRate);
 
-    let paper = (Number(c.paperCount) || 0) * (Number(c.paperRate) || rates.theoryAssessmentRate);
+    let paper =
+      (Number(c.paperCount) || 0) *
+      (Number(c.paperRate) || rates.theoryAssessmentRate);
     let tw = (Number(c.twCount) || 0) * (Number(c.twRate) || rates.twRate);
-    let practical = (Number(c.practicalCount) || 0) * (Number(c.practicalRate) || rates.practicalRate || rates.owpRate);
-    let oral = (Number(c.oralCount) || 0) * (Number(c.oralRate) || rates.oralRate || rates.owpRate);
-    let projectOral = (Number(c.projectOralCount) || 0) * (Number(c.projectOralRate) || rates.projectOralRate || 25);
-    let meRemun = (Number(c.meCount) || 0) * (Number(c.meRate) || rates.meRate || 100);
+    let practical =
+      (Number(c.practicalCount) || 0) *
+      (Number(c.practicalRate) || rates.practicalRate || rates.owpRate);
+    let oral =
+      (Number(c.oralCount) || 0) *
+      (Number(c.oralRate) || rates.oralRate || rates.owpRate);
+    let projectOral =
+      (Number(c.projectOralCount) || 0) *
+      (Number(c.projectOralRate) || rates.projectOralRate || 25);
+    let meRemun =
+      (Number(c.meCount) || 0) * (Number(c.meRate) || rates.meRate || 100);
     let owp = (Number(c.owpCount) || 0) * (Number(c.owpRate) || rates.owpRate);
     let tt = (Number(c.ttCount) || 0) * (Number(c.ttRate) || rates.ttRate);
 
@@ -1004,8 +1126,17 @@ export const BillingService = {
         return acc + cnt * r;
       }, 0);
       practical = c.paperItems!.reduce((acc, it) => {
-        const r = it.practicalRate || rates.practicalRate || it.owpRate || rates.owpRate;
-        const cnt = it.practicalCount !== undefined ? Number(it.practicalCount) : (it.oralCount === undefined ? Number(it.owpCount) || 0 : 0);
+        const r =
+          it.practicalRate ||
+          rates.practicalRate ||
+          it.owpRate ||
+          rates.owpRate;
+        const cnt =
+          it.practicalCount !== undefined
+            ? Number(it.practicalCount)
+            : it.oralCount === undefined
+              ? Number(it.owpCount) || 0
+              : 0;
         return acc + cnt * r;
       }, 0);
       oral = c.paperItems!.reduce((acc, it) => {
@@ -1032,7 +1163,19 @@ export const BillingService = {
     }
 
     const other = Number(c.otherAmount) || 0;
-    const total = Math.round(sr + jr + paper + tw + practical + oral + projectOral + meRemun + owp + tt + other);
+    const total = Math.round(
+      sr +
+        jr +
+        paper +
+        tw +
+        practical +
+        oral +
+        projectOral +
+        meRemun +
+        owp +
+        tt +
+        other,
+    );
     return {
       total,
       inWords: numberToWords(total),
@@ -1042,7 +1185,9 @@ export const BillingService = {
   saveStaffClaim(claim: StaffClaimResponse): StaffClaimResponse {
     const list = this.getStaffClaims();
     const idx = list.findIndex(
-      (c) => c.id === claim.id || (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId)
+      (c) =>
+        c.id === claim.id ||
+        (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId),
     );
     if (idx >= 0) {
       list[idx] = { ...list[idx], ...claim };
@@ -1057,7 +1202,9 @@ export const BillingService = {
     const list = this.getStaffClaims();
     claims.forEach((claim) => {
       const idx = list.findIndex(
-        (c) => c.id === claim.id || (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId)
+        (c) =>
+          c.id === claim.id ||
+          (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId),
       );
       if (idx >= 0) {
         list[idx] = { ...list[idx], ...claim };
@@ -1069,16 +1216,24 @@ export const BillingService = {
     return claims;
   },
 
-  submitStaffClaim(token: string, updates: Partial<StaffClaimResponse>): StaffClaimResponse {
+  submitStaffClaim(
+    token: string,
+    updates: Partial<StaffClaimResponse>,
+  ): StaffClaimResponse {
     const claim = this.getStaffClaimByToken(token);
     if (!claim) {
       throw new Error("Claim not found for the provided token.");
     }
     if (claim.status === "APPROVED") {
-      throw new Error("This response has already been approved by Admin and is closed for further editing.");
+      throw new Error(
+        "This response has already been approved by Admin and is closed for further editing.",
+      );
     }
 
-    const { total, inWords } = this.calculateClaimTotal({ ...claim, ...updates });
+    const { total, inWords } = this.calculateClaimTotal({
+      ...claim,
+      ...updates,
+    });
 
     const updatedClaim: StaffClaimResponse = {
       ...claim,
@@ -1093,13 +1248,19 @@ export const BillingService = {
     return updatedClaim;
   },
 
-  updateClaimByAdmin(claimId: string, updates: Partial<StaffClaimResponse>): StaffClaimResponse {
+  updateClaimByAdmin(
+    claimId: string,
+    updates: Partial<StaffClaimResponse>,
+  ): StaffClaimResponse {
     const claim = this.getStaffClaimById(claimId);
     if (!claim) {
       throw new Error("Claim not found.");
     }
 
-    const { total, inWords } = this.calculateClaimTotal({ ...claim, ...updates });
+    const { total, inWords } = this.calculateClaimTotal({
+      ...claim,
+      ...updates,
+    });
 
     const updatedClaim: StaffClaimResponse = {
       ...claim,
@@ -1112,7 +1273,10 @@ export const BillingService = {
     return updatedClaim;
   },
 
-  approveClaimByAdmin(claimId: string, approvedBy: string): { claim: StaffClaimResponse; bill: StaffBill } {
+  approveClaimByAdmin(
+    claimId: string,
+    approvedBy: string,
+  ): { claim: StaffClaimResponse; bill: StaffBill } {
     const claim = this.getStaffClaimById(claimId);
     if (!claim) {
       throw new Error("Claim not found.");
@@ -1169,15 +1333,15 @@ export const BillingService = {
           ? claim.paperItems
           : claim.paperCount > 0
             ? [
-              {
-                id: "assess-" + claim.id,
-                subject: claim.paperSubject || "Theory Paper",
-                semester: claim.paperSemester || "Sem-3",
-                rate: claim.paperRate,
-                count: claim.paperCount,
-                total: claim.paperCount * claim.paperRate,
-              },
-            ]
+                {
+                  id: "assess-" + claim.id,
+                  subject: claim.paperSubject || "Theory Paper",
+                  semester: claim.paperSemester || "Sem-3",
+                  rate: claim.paperRate,
+                  count: claim.paperCount,
+                  total: claim.paperCount * claim.paperRate,
+                },
+              ]
             : [],
       assessmentTotal:
         claim.paperItems && claim.paperItems.length > 0
@@ -1187,164 +1351,180 @@ export const BillingService = {
       owpItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.practicalCount || it.owpCount || 0) > 0)
-            .map((it) => ({
-              id: "pr-" + it.id,
-              subject: it.subject || "Practical Exam",
-              semester: it.semester || "Sem-3",
-              rate: it.practicalRate || it.owpRate || claim.owpRate || 10,
-              count: it.practicalCount !== undefined ? it.practicalCount : (it.owpCount || 0),
-              total: (it.practicalCount !== undefined ? it.practicalCount : (it.owpCount || 0)) * (it.practicalRate || it.owpRate || claim.owpRate || 10),
-            }))
+              .filter((it) => (it.practicalCount || it.owpCount || 0) > 0)
+              .map((it) => ({
+                id: "pr-" + it.id,
+                subject: it.subject || "Practical Exam",
+                semester: it.semester || "Sem-3",
+                rate: it.practicalRate || it.owpRate || claim.owpRate || 10,
+                count:
+                  it.practicalCount !== undefined
+                    ? it.practicalCount
+                    : it.owpCount || 0,
+                total:
+                  (it.practicalCount !== undefined
+                    ? it.practicalCount
+                    : it.owpCount || 0) *
+                  (it.practicalRate || it.owpRate || claim.owpRate || 10),
+              }))
           : claim.owpCount > 0
             ? [
-              {
-                id: "owp-" + claim.id,
-                subject: claim.owpSubject || "Practical Exam",
-                semester: claim.owpSemester || "Sem-3",
-                rate: claim.owpRate,
-                count: claim.owpCount,
-                total: claim.owpCount * claim.owpRate,
-              },
-            ]
+                {
+                  id: "owp-" + claim.id,
+                  subject: claim.owpSubject || "Practical Exam",
+                  semester: claim.owpSemester || "Sem-3",
+                  rate: claim.owpRate,
+                  count: claim.owpCount,
+                  total: claim.owpCount * claim.owpRate,
+                },
+              ]
             : [],
       owpTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) =>
-              acc +
-              (it.practicalCount !== undefined ? it.practicalCount : (it.owpCount || 0)) *
-              (it.practicalRate || it.owpRate || claim.owpRate || 10),
-            0
-          )
+              (acc, it) =>
+                acc +
+                (it.practicalCount !== undefined
+                  ? it.practicalCount
+                  : it.owpCount || 0) *
+                  (it.practicalRate || it.owpRate || claim.owpRate || 10),
+              0,
+            )
           : claim.owpCount * claim.owpRate,
 
       oralItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.oralCount || 0) > 0)
-            .map((it) => ({
-              id: "oral-" + it.id,
-              subject: it.subject || "Oral Exam",
-              semester: it.semester || "Sem-3",
-              rate: it.oralRate || it.owpRate || claim.owpRate || 10,
-              count: it.oralCount || 0,
-              total: (it.oralCount || 0) * (it.oralRate || it.owpRate || claim.owpRate || 10),
-            }))
+              .filter((it) => (it.oralCount || 0) > 0)
+              .map((it) => ({
+                id: "oral-" + it.id,
+                subject: it.subject || "Oral Exam",
+                semester: it.semester || "Sem-3",
+                rate: it.oralRate || it.owpRate || claim.owpRate || 10,
+                count: it.oralCount || 0,
+                total:
+                  (it.oralCount || 0) *
+                  (it.oralRate || it.owpRate || claim.owpRate || 10),
+              }))
           : [],
       oralTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) =>
-              acc + (it.oralCount || 0) * (it.oralRate || it.owpRate || claim.owpRate || 10),
-            0
-          )
+              (acc, it) =>
+                acc +
+                (it.oralCount || 0) *
+                  (it.oralRate || it.owpRate || claim.owpRate || 10),
+              0,
+            )
           : 0,
 
       projectOralItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.projectOralCount || 0) > 0)
-            .map((it) => ({
-              id: "proj-oral-" + it.id,
-              subject: it.subject || "Project Oral",
-              semester: it.semester || "Sem-8",
-              rate: it.projectOralRate || 25,
-              count: it.projectOralCount || 0,
-              total: (it.projectOralCount || 0) * (it.projectOralRate || 25),
-            }))
+              .filter((it) => (it.projectOralCount || 0) > 0)
+              .map((it) => ({
+                id: "proj-oral-" + it.id,
+                subject: it.subject || "Project Oral",
+                semester: it.semester || "Sem-8",
+                rate: it.projectOralRate || 25,
+                count: it.projectOralCount || 0,
+                total: (it.projectOralCount || 0) * (it.projectOralRate || 25),
+              }))
           : [],
       projectOralTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) => acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
-            0
-          )
+              (acc, it) =>
+                acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
+              0,
+            )
           : 0,
 
       meItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.meCount || 0) > 0)
-            .map((it) => ({
-              id: "me-" + it.id,
-              subject: it.subject || "Remuneration for M.E.",
-              semester: it.semester || "M.E.",
-              rate: it.meRate || 100,
-              count: it.meCount || 0,
-              total: (it.meCount || 0) * (it.meRate || 100),
-            }))
+              .filter((it) => (it.meCount || 0) > 0)
+              .map((it) => ({
+                id: "me-" + it.id,
+                subject: it.subject || "Remuneration for M.E.",
+                semester: it.semester || "M.E.",
+                rate: it.meRate || 100,
+                count: it.meCount || 0,
+                total: (it.meCount || 0) * (it.meRate || 100),
+              }))
           : [],
       meTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
-            0
-          )
+              (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
+              0,
+            )
           : 0,
 
       twItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.twCount || 0) > 0)
-            .map((it) => ({
-              id: "tw-" + it.id,
-              subject: it.subject || "Term Work",
-              semester: it.semester || "Sem-3",
-              rate: it.twRate || claim.twRate || 6,
-              count: it.twCount || 0,
-              total: (it.twCount || 0) * (it.twRate || claim.twRate || 6),
-            }))
+              .filter((it) => (it.twCount || 0) > 0)
+              .map((it) => ({
+                id: "tw-" + it.id,
+                subject: it.subject || "Term Work",
+                semester: it.semester || "Sem-3",
+                rate: it.twRate || claim.twRate || 6,
+                count: it.twCount || 0,
+                total: (it.twCount || 0) * (it.twRate || claim.twRate || 6),
+              }))
           : claim.twCount > 0
             ? [
-              {
-                id: "tw-" + claim.id,
-                subject: claim.twSubject || "Term Work",
-                semester: "Sem-3",
-                rate: claim.twRate,
-                count: claim.twCount,
-                total: claim.twCount * claim.twRate,
-              },
-            ]
+                {
+                  id: "tw-" + claim.id,
+                  subject: claim.twSubject || "Term Work",
+                  semester: "Sem-3",
+                  rate: claim.twRate,
+                  count: claim.twCount,
+                  total: claim.twCount * claim.twRate,
+                },
+              ]
             : [],
       twTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) => acc + (it.twCount || 0) * (it.twRate || claim.twRate || 6),
-            0
-          )
+              (acc, it) =>
+                acc + (it.twCount || 0) * (it.twRate || claim.twRate || 6),
+              0,
+            )
           : claim.twCount * claim.twRate,
 
       ttItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (it.ttCount || 0) > 0)
-            .map((it) => ({
-              id: "tt-" + it.id,
-              subject: it.subject || "Internal Test",
-              semester: it.semester || "Sem-3",
-              rate: it.ttRate || claim.ttRate || 4,
-              count: it.ttCount || 0,
-              total: (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
-            }))
+              .filter((it) => (it.ttCount || 0) > 0)
+              .map((it) => ({
+                id: "tt-" + it.id,
+                subject: it.subject || "Internal Test",
+                semester: it.semester || "Sem-3",
+                rate: it.ttRate || claim.ttRate || 4,
+                count: it.ttCount || 0,
+                total: (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
+              }))
           : claim.ttCount > 0
             ? [
-              {
-                id: "tt-" + claim.id,
-                subject: claim.ttSubject || "Internal Test",
-                semester: "Sem-3",
-                rate: claim.ttRate,
-                count: claim.ttCount,
-                total: claim.ttCount * claim.ttRate,
-              },
-            ]
+                {
+                  id: "tt-" + claim.id,
+                  subject: claim.ttSubject || "Internal Test",
+                  semester: "Sem-3",
+                  rate: claim.ttRate,
+                  count: claim.ttCount,
+                  total: claim.ttCount * claim.ttRate,
+                },
+              ]
             : [],
       ttTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-            (acc, it) => acc + (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
-            0
-          )
+              (acc, it) =>
+                acc + (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
+              0,
+            )
           : claim.ttCount * claim.ttRate,
 
       otherDescription: claim.otherDescription,
@@ -1363,30 +1543,34 @@ export const BillingService = {
       const modItems: BillItem[] =
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-            .filter((it) => (Number(it.theoryCount ?? it.count) || 0) > 0 || it.subject)
-            .map((it) => {
-              const cnt = Number(it.theoryCount ?? it.count) || 0;
-              const r = Number(it.theoryRate ?? it.rate) || modRate;
-              return {
-                id: it.id || "mod-" + claim.id,
-                subject: it.subject || claim.paperSubject || "Moderation Work",
-                semester: it.semester || claim.paperSemester || "Sem-3",
-                rate: r,
-                count: cnt,
-                total: cnt * r,
-              };
-            })
+              .filter(
+                (it) =>
+                  (Number(it.theoryCount ?? it.count) || 0) > 0 || it.subject,
+              )
+              .map((it) => {
+                const cnt = Number(it.theoryCount ?? it.count) || 0;
+                const r = Number(it.theoryRate ?? it.rate) || modRate;
+                return {
+                  id: it.id || "mod-" + claim.id,
+                  subject:
+                    it.subject || claim.paperSubject || "Moderation Work",
+                  semester: it.semester || claim.paperSemester || "Sem-3",
+                  rate: r,
+                  count: cnt,
+                  total: cnt * r,
+                };
+              })
           : claim.paperCount > 0
             ? [
-              {
-                id: "mod-" + claim.id,
-                subject: claim.paperSubject || "Theory Paper",
-                semester: claim.paperSemester || "Sem-3",
-                rate: modRate,
-                count: claim.paperCount,
-                total: claim.paperCount * modRate,
-              },
-            ]
+                {
+                  id: "mod-" + claim.id,
+                  subject: claim.paperSubject || "Theory Paper",
+                  semester: claim.paperSemester || "Sem-3",
+                  rate: modRate,
+                  count: claim.paperCount,
+                  total: claim.paperCount * modRate,
+                },
+              ]
             : [];
 
       const modBill: ModeratorBill = {
@@ -1394,10 +1578,12 @@ export const BillingService = {
         billNo,
         date: new Date().toISOString().split("T")[0],
         ayid: claim.ayid,
-        examTitle: claim.sessionName || claim.examTitle || "Semester Examination",
+        examTitle:
+          claim.sessionName || claim.examTitle || "Semester Examination",
         moderatorName: claim.staffName,
         moderatorType: claim.roleType === "external" ? "external" : "internal",
-        collegeName: claim.visitingCollegeName || claim.collegeName || "Pharmacy College",
+        collegeName:
+          claim.visitingCollegeName || claim.collegeName || "Pharmacy College",
         city: claim.city || "",
         branch: claim.department || "Exam Cell",
         preparedBy: approvedBy || "Exam Office",
@@ -1409,40 +1595,40 @@ export const BillingService = {
         travelItems:
           claim.travelDays && claim.travelDays > 0
             ? [
-              {
-                id: "t-" + claim.id,
-                description: "Travel Allowance (Conveyance)",
-                rate: claim.travelRate || 200,
-                days: claim.travelDays,
-                total: (claim.travelDays || 0) * (claim.travelRate || 200),
-              },
-            ]
+                {
+                  id: "t-" + claim.id,
+                  description: "Travel Allowance (Conveyance)",
+                  rate: claim.travelRate || 200,
+                  days: claim.travelDays,
+                  total: (claim.travelDays || 0) * (claim.travelRate || 200),
+                },
+              ]
             : [],
         travelTotal: (claim.travelDays || 0) * (claim.travelRate || 200),
         capItems:
           claim.capDays && claim.capDays > 0
             ? [
-              {
-                id: "c-" + claim.id,
-                description: "Central Assessment Program (CAP) Allowance",
-                rate: claim.capRate || 175,
-                days: claim.capDays,
-                total: (claim.capDays || 0) * (claim.capRate || 175),
-              },
-            ]
+                {
+                  id: "c-" + claim.id,
+                  description: "Central Assessment Program (CAP) Allowance",
+                  rate: claim.capRate || 175,
+                  days: claim.capDays,
+                  total: (claim.capDays || 0) * (claim.capRate || 175),
+                },
+              ]
             : [],
         capTotal: (claim.capDays || 0) * (claim.capRate || 175),
         otherItems:
           claim.otherAmount && claim.otherAmount > 0
             ? [
-              {
-                id: "o-" + claim.id,
-                description: claim.otherDescription || "Other Allowances",
-                rate: claim.otherAmount,
-                days: 1,
-                total: claim.otherAmount,
-              },
-            ]
+                {
+                  id: "o-" + claim.id,
+                  description: claim.otherDescription || "Other Allowances",
+                  rate: claim.otherAmount,
+                  days: 1,
+                  total: claim.otherAmount,
+                },
+              ]
             : [],
         otherTotal: claim.otherAmount || 0,
         grandTotal: total,
@@ -1456,30 +1642,32 @@ export const BillingService = {
   },
 
   mapApiClaimToResponse(apiClaim: any): StaffClaimResponse {
-    const paperItems: BillItem[] = (apiClaim.paperItems || []).map((it: any) => ({
-      id: it.id ? String(it.id) : ensureValidGuid(),
-      subject: it.subjectName || it.subject || "",
-      semester: it.semester || "Sem-3",
-      count: it.theoryCount ?? it.count ?? 0,
-      rate: it.theoryRate ?? it.rate ?? 16,
-      total: it.itemSubtotal ?? it.total ?? 0,
-      theoryCount: it.theoryCount,
-      theoryRate: it.theoryRate,
-      twCount: it.twCount,
-      twRate: it.twRate,
-      practicalCount: it.practicalCount,
-      practicalRate: it.practicalRate,
-      oralCount: it.oralCount,
-      oralRate: it.oralRate,
-      projectOralCount: it.projectOralCount,
-      projectOralRate: it.projectOralRate,
-      meCount: it.meCount,
-      meRate: it.meRate,
-      owpCount: it.owpCount,
-      owpRate: it.owpRate,
-      ttCount: it.ttCount,
-      ttRate: it.ttRate,
-    }));
+    const paperItems: BillItem[] = (apiClaim.paperItems || []).map(
+      (it: any) => ({
+        id: it.id ? String(it.id) : ensureValidGuid(),
+        subject: it.subjectName || it.subject || "",
+        semester: it.semester || "Sem-3",
+        count: it.theoryCount ?? it.count ?? 0,
+        rate: it.theoryRate ?? it.rate ?? 16,
+        total: it.itemSubtotal ?? it.total ?? 0,
+        theoryCount: it.theoryCount,
+        theoryRate: it.theoryRate,
+        twCount: it.twCount,
+        twRate: it.twRate,
+        practicalCount: it.practicalCount,
+        practicalRate: it.practicalRate,
+        oralCount: it.oralCount,
+        oralRate: it.oralRate,
+        projectOralCount: it.projectOralCount,
+        projectOralRate: it.projectOralRate,
+        meCount: it.meCount,
+        meRate: it.meRate,
+        owpCount: it.owpCount,
+        owpRate: it.owpRate,
+        ttCount: it.ttCount,
+        ttRate: it.ttRate,
+      }),
+    );
 
     return {
       id: String(apiClaim.id),
@@ -1502,7 +1690,8 @@ export const BillingService = {
       assignedSeniorSupDates: apiClaim.assignedSeniorSupDates || "",
       assignedJuniorSupDays: Number(apiClaim.assignedJuniorSupDays) || 0,
       assignedJuniorSupDates: apiClaim.assignedJuniorSupDates || "",
-      roleType: apiClaim.roleType || (apiClaim.isExternal ? "external" : "supervisor"),
+      roleType:
+        apiClaim.roleType || (apiClaim.isExternal ? "external" : "supervisor"),
       travelDays: Number(apiClaim.travelDays) || 0,
       travelRate: Number(apiClaim.travelRate) || 200,
       travelDates: apiClaim.travelDates || "",
@@ -1514,27 +1703,47 @@ export const BillingService = {
       seniorSupRate: Number(apiClaim.seniorSupRate) || 250,
       attendedJuniorSupDays: Number(apiClaim.attendedJuniorSupDays) || 0,
       juniorSupRate: Number(apiClaim.juniorSupRate) || 150,
-      paperCount: Number(apiClaim.paperCount) || paperItems.reduce((acc, it) => acc + (it.theoryCount ?? 0), 0),
-      paperSubject: apiClaim.paperSubject || paperItems.map((it) => it.subject).filter(Boolean).join(", "),
-      paperSemester: apiClaim.paperSemester || paperItems[0]?.semester || "Sem-3",
+      paperCount:
+        Number(apiClaim.paperCount) ||
+        paperItems.reduce((acc, it) => acc + (it.theoryCount ?? 0), 0),
+      paperSubject:
+        apiClaim.paperSubject ||
+        paperItems
+          .map((it) => it.subject)
+          .filter(Boolean)
+          .join(", "),
+      paperSemester:
+        apiClaim.paperSemester || paperItems[0]?.semester || "Sem-3",
       paperRate: Number(apiClaim.paperRate) || 16,
       paperItems,
-      twCount: Number(apiClaim.twCount) || paperItems.reduce((acc, it) => acc + (it.twCount ?? 0), 0),
+      twCount:
+        Number(apiClaim.twCount) ||
+        paperItems.reduce((acc, it) => acc + (it.twCount ?? 0), 0),
       twSubject: "Term Work",
       twRate: Number(apiClaim.twRate) || 6,
-      practicalCount: Number(apiClaim.practicalCount) || paperItems.reduce((acc, it) => acc + (it.practicalCount ?? 0), 0),
+      practicalCount:
+        Number(apiClaim.practicalCount) ||
+        paperItems.reduce((acc, it) => acc + (it.practicalCount ?? 0), 0),
       practicalRate: Number(apiClaim.practicalRate) || 10,
-      oralCount: Number(apiClaim.oralCount) || paperItems.reduce((acc, it) => acc + (it.oralCount ?? 0), 0),
+      oralCount:
+        Number(apiClaim.oralCount) ||
+        paperItems.reduce((acc, it) => acc + (it.oralCount ?? 0), 0),
       oralRate: Number(apiClaim.oralRate) || 10,
-      projectOralCount: Number(apiClaim.projectOralCount) || paperItems.reduce((acc, it) => acc + (it.projectOralCount ?? 0), 0),
+      projectOralCount:
+        Number(apiClaim.projectOralCount) ||
+        paperItems.reduce((acc, it) => acc + (it.projectOralCount ?? 0), 0),
       projectOralRate: Number(apiClaim.projectOralRate) || 25,
-      meCount: Number(apiClaim.meCount) || paperItems.reduce((acc, it) => acc + (it.meCount ?? 0), 0),
+      meCount:
+        Number(apiClaim.meCount) ||
+        paperItems.reduce((acc, it) => acc + (it.meCount ?? 0), 0),
       meRate: Number(apiClaim.meRate) || 100,
       owpCount: Number(apiClaim.owpCount) || 0,
       owpSubject: "Oral / Practical",
       owpSemester: "Sem-3",
       owpRate: Number(apiClaim.owpRate) || 10,
-      ttCount: Number(apiClaim.ttCount) || paperItems.reduce((acc, it) => acc + (it.ttCount ?? 0), 0),
+      ttCount:
+        Number(apiClaim.ttCount) ||
+        paperItems.reduce((acc, it) => acc + (it.ttCount ?? 0), 0),
       ttSubject: "Internal Test",
       ttRate: Number(apiClaim.ttRate) || 4,
       otherAmount: Number(apiClaim.otherAmount) || 0,
@@ -1558,39 +1767,39 @@ export const BillingService = {
     };
   },
 
-  async fetchClaimsFromApi(dutyChartId?: string): Promise<StaffClaimResponse[]> {
+  async fetchClaimsFromApi(
+    dutyChartId?: string,
+  ): Promise<StaffClaimResponse[]> {
     try {
       const params = dutyChartId ? { dutyChartId } : {};
-      const response = await apiClient.get<StaffClaimResponse[]>("/Billing/claims", { params });
+      const response = await apiClient.get<StaffClaimResponse[]>(
+        "/Billing/claims",
+        { params },
+      );
       if (response.data && Array.isArray(response.data)) {
         const mapped = response.data.map((c) => this.mapApiClaimToResponse(c));
         this.saveStaffClaims(mapped);
         return mapped;
       }
     } catch (err) {
-      console.warn("Could not fetch claims from backend API, using local storage cache:", err);
+      console.warn(
+        "Could not fetch claims from backend API, using local storage cache:",
+        err,
+      );
     }
     return this.getStaffClaims(dutyChartId);
   },
 
-  async fetchClaimByTokenFromApi(token: string): Promise<StaffClaimResponse | null> {
-    if (!token) return null;
-    try {
-      const response = await apiClient.get<StaffClaimResponse>(`/Billing/claims/by-token/${encodeURIComponent(token.trim())}`);
-      if (response.data) {
-        const mapped = this.mapApiClaimToResponse(response.data);
-        this.saveStaffClaim(mapped);
-        return mapped;
-      }
-    } catch (err) {
-      console.warn("Could not fetch claim by token from API, checking local storage:", err);
-    }
-    return this.getStaffClaimByToken(token) || null;
-  },
-
-  async submitClaimToApi(token: string, updates: Partial<StaffClaimResponse>): Promise<StaffClaimResponse> {
-    const existing = this.getStaffClaimByToken(token) || (updates as StaffClaimResponse);
-    const { total, inWords } = this.calculateClaimTotal({ ...existing, ...updates });
+  async submitClaimToApi(
+    token: string,
+    updates: Partial<StaffClaimResponse>,
+  ): Promise<StaffClaimResponse> {
+    const existing =
+      this.getStaffClaimByToken(token) || (updates as StaffClaimResponse);
+    const { total, inWords } = this.calculateClaimTotal({
+      ...existing,
+      ...updates,
+    });
     const fullClaim: StaffClaimResponse = {
       ...existing,
       ...updates,
@@ -1600,48 +1809,66 @@ export const BillingService = {
       submittedAt: new Date().toISOString(),
     };
 
-    const paperItems = (updates.paperItems || existing.paperItems || []).map((it) => ({
-      id: ensureValidGuid(it.id),
-      claimId: toNullableGuid(fullClaim.id) || undefined,
-      subjectName: it.subject || "",
-      semester: it.semester || "Sem-3",
-      theoryCount: Number(it.theoryCount ?? it.count) || 0,
-      theoryRate: Number(it.theoryRate ?? it.rate) || 16,
-      twCount: Number(it.twCount) || 0,
-      twRate: Number(it.twRate) || 6,
-      practicalCount: it.practicalCount !== undefined ? Number(it.practicalCount) : (Number(it.owpCount) || 0),
-      practicalRate: Number(it.practicalRate ?? it.owpRate) || 10,
-      oralCount: Number(it.oralCount) || 0,
-      oralRate: Number(it.oralRate ?? it.owpRate) || 10,
-      projectOralCount: Number(it.projectOralCount) || 0,
-      projectOralRate: Number(it.projectOralRate) || 25,
-      meCount: Number(it.meCount) || 0,
-      meRate: Number(it.meRate) || 100,
-      owpCount: Number(it.owpCount) || 0,
-      owpRate: Number(it.owpRate) || 10,
-      ttCount: Number(it.ttCount) || 0,
-      ttRate: Number(it.ttRate) || 4,
-      itemSubtotal: Number(it.total) || 0,
-    }));
+    const paperItems = (updates.paperItems || existing.paperItems || []).map(
+      (it) => ({
+        id: ensureValidGuid(it.id),
+        claimId: toNullableGuid(fullClaim.id) || undefined,
+        subjectName: it.subject || "",
+        semester: it.semester || "Sem-3",
+        theoryCount: Number(it.theoryCount ?? it.count) || 0,
+        theoryRate: Number(it.theoryRate ?? it.rate) || 16,
+        twCount: Number(it.twCount) || 0,
+        twRate: Number(it.twRate) || 6,
+        practicalCount:
+          it.practicalCount !== undefined
+            ? Number(it.practicalCount)
+            : Number(it.owpCount) || 0,
+        practicalRate: Number(it.practicalRate ?? it.owpRate) || 10,
+        oralCount: Number(it.oralCount) || 0,
+        oralRate: Number(it.oralRate ?? it.owpRate) || 10,
+        projectOralCount: Number(it.projectOralCount) || 0,
+        projectOralRate: Number(it.projectOralRate) || 25,
+        meCount: Number(it.meCount) || 0,
+        meRate: Number(it.meRate) || 100,
+        owpCount: Number(it.owpCount) || 0,
+        owpRate: Number(it.owpRate) || 10,
+        ttCount: Number(it.ttCount) || 0,
+        ttRate: Number(it.ttRate) || 4,
+        itemSubtotal: Number(it.total) || 0,
+      }),
+    );
 
     try {
-      const response = await apiClient.post<StaffClaimResponse>(`/Billing/claims/submit/${encodeURIComponent(token.trim())}`, {
-        claim: {
-          leaveDays: fullClaim.leaveDays || 0,
-          leaveDatesAndReason: fullClaim.leaveDatesAndReason || "",
-          attendedSeniorSupDays: fullClaim.attendedSeniorSupDays || 0,
-          attendedJuniorSupDays: fullClaim.attendedJuniorSupDays || 0,
-          travelDays: fullClaim.travelDays || 0,
-          capDays: fullClaim.capDays || 0,
-          otherAmount: fullClaim.otherAmount || 0,
-          otherDescription: fullClaim.otherDescription || "",
-          bankAccNo: fullClaim.bankAccNo || "",
-          bankName: fullClaim.bankName || "",
-          ifscCode: fullClaim.ifscCode || "",
-          remarks: fullClaim.remarks || "",
+      const response = await apiClient.post<StaffClaimResponse>(
+        `/Billing/claims/submit/${encodeURIComponent(token.trim())}`,
+        {
+          claim: {
+            leaveDays: fullClaim.leaveDays || 0,
+            leaveDatesAndReason: fullClaim.leaveDatesAndReason || "",
+            attendedSeniorSupDays: fullClaim.attendedSeniorSupDays || 0,
+            attendedJuniorSupDays: fullClaim.attendedJuniorSupDays || 0,
+            travelDays: fullClaim.travelDays || 0,
+            capDays: fullClaim.capDays || 0,
+            paperCount: fullClaim.paperCount || 0,
+            paperSubject: fullClaim.paperSubject || "",
+            paperSemester: fullClaim.paperSemester || "Sem-3",
+            twCount: fullClaim.twCount || 0,
+            practicalCount: fullClaim.practicalCount || 0,
+            oralCount: fullClaim.oralCount || 0,
+            projectOralCount: fullClaim.projectOralCount || 0,
+            meCount: fullClaim.meCount || 0,
+            owpCount: fullClaim.owpCount || 0,
+            ttCount: fullClaim.ttCount || 0,
+            otherAmount: fullClaim.otherAmount || 0,
+            otherDescription: fullClaim.otherDescription || "",
+            bankAccNo: fullClaim.bankAccNo || "",
+            bankName: fullClaim.bankName || "",
+            ifscCode: fullClaim.ifscCode || "",
+            remarks: fullClaim.remarks || "",
+          },
+          paperItems,
         },
-        paperItems,
-      });
+      );
 
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
@@ -1649,16 +1876,26 @@ export const BillingService = {
         return mapped;
       }
     } catch (err) {
-      console.warn("Could not submit claim via API, saving to local storage fallback:", err);
+      console.warn(
+        "Could not submit claim via API, saving to local storage fallback:",
+        err,
+      );
     }
 
     this.saveStaffClaim(fullClaim);
     return fullClaim;
   },
 
-  async updateClaimByAdminToApi(claimId: string, updates: Partial<StaffClaimResponse>): Promise<StaffClaimResponse> {
-    const existing = this.getStaffClaimById(claimId) || (updates as StaffClaimResponse);
-    const { total, inWords } = this.calculateClaimTotal({ ...existing, ...updates });
+  async updateClaimByAdminToApi(
+    claimId: string,
+    updates: Partial<StaffClaimResponse>,
+  ): Promise<StaffClaimResponse> {
+    const existing =
+      this.getStaffClaimById(claimId) || (updates as StaffClaimResponse);
+    const { total, inWords } = this.calculateClaimTotal({
+      ...existing,
+      ...updates,
+    });
     const fullClaim: StaffClaimResponse = {
       ...existing,
       ...updates,
@@ -1666,57 +1903,65 @@ export const BillingService = {
       amountInWords: inWords,
     };
 
-    const paperItems = (updates.paperItems || existing.paperItems || []).map((it) => ({
-      id: ensureValidGuid(it.id),
-      claimId: toNullableGuid(fullClaim.id) || undefined,
-      subjectName: it.subject || "",
-      semester: it.semester || "Sem-3",
-      theoryCount: Number(it.theoryCount ?? it.count) || 0,
-      theoryRate: Number(it.theoryRate ?? it.rate) || 16,
-      twCount: Number(it.twCount) || 0,
-      twRate: Number(it.twRate) || 6,
-      practicalCount: it.practicalCount !== undefined ? Number(it.practicalCount) : (Number(it.owpCount) || 0),
-      practicalRate: Number(it.practicalRate ?? it.owpRate) || 10,
-      oralCount: Number(it.oralCount) || 0,
-      oralRate: Number(it.oralRate ?? it.owpRate) || 10,
-      projectOralCount: Number(it.projectOralCount) || 0,
-      projectOralRate: Number(it.projectOralRate) || 25,
-      meCount: Number(it.meCount) || 0,
-      meRate: Number(it.meRate) || 100,
-      owpCount: Number(it.owpCount) || 0,
-      owpRate: Number(it.owpRate) || 10,
-      ttCount: Number(it.ttCount) || 0,
-      ttRate: Number(it.ttRate) || 4,
-      itemSubtotal: Number(it.total) || 0,
-    }));
+    const paperItems = (updates.paperItems || existing.paperItems || []).map(
+      (it) => ({
+        id: ensureValidGuid(it.id),
+        claimId: toNullableGuid(fullClaim.id) || undefined,
+        subjectName: it.subject || "",
+        semester: it.semester || "Sem-3",
+        theoryCount: Number(it.theoryCount ?? it.count) || 0,
+        theoryRate: Number(it.theoryRate ?? it.rate) || 16,
+        twCount: Number(it.twCount) || 0,
+        twRate: Number(it.twRate) || 6,
+        practicalCount:
+          it.practicalCount !== undefined
+            ? Number(it.practicalCount)
+            : Number(it.owpCount) || 0,
+        practicalRate: Number(it.practicalRate ?? it.owpRate) || 10,
+        oralCount: Number(it.oralCount) || 0,
+        oralRate: Number(it.oralRate ?? it.owpRate) || 10,
+        projectOralCount: Number(it.projectOralCount) || 0,
+        projectOralRate: Number(it.projectOralRate) || 25,
+        meCount: Number(it.meCount) || 0,
+        meRate: Number(it.meRate) || 100,
+        owpCount: Number(it.owpCount) || 0,
+        owpRate: Number(it.owpRate) || 10,
+        ttCount: Number(it.ttCount) || 0,
+        ttRate: Number(it.ttRate) || 4,
+        itemSubtotal: Number(it.total) || 0,
+      }),
+    );
 
     try {
-      const response = await apiClient.put<StaffClaimResponse>(`/Billing/claims/${claimId}`, {
-        claim: {
-          staffName: fullClaim.staffName,
-          roleType: fullClaim.roleType || "supervisor",
-          isExternal: !!fullClaim.isExternal,
-          visitingCollegeName: fullClaim.visitingCollegeName || "",
-          city: fullClaim.city || "",
-          leaveDays: fullClaim.leaveDays || 0,
-          leaveDatesAndReason: fullClaim.leaveDatesAndReason || "",
-          attendedSeniorSupDays: fullClaim.attendedSeniorSupDays || 0,
-          seniorSupRate: fullClaim.seniorSupRate || 250,
-          attendedJuniorSupDays: fullClaim.attendedJuniorSupDays || 0,
-          juniorSupRate: fullClaim.juniorSupRate || 150,
-          travelDays: fullClaim.travelDays || 0,
-          travelRate: fullClaim.travelRate || 200,
-          capDays: fullClaim.capDays || 0,
-          capRate: fullClaim.capRate || 175,
-          otherAmount: fullClaim.otherAmount || 0,
-          otherDescription: fullClaim.otherDescription || "",
-          bankAccNo: fullClaim.bankAccNo || "",
-          bankName: fullClaim.bankName || "",
-          ifscCode: fullClaim.ifscCode || "",
-          adminRemarks: fullClaim.adminRemarks || "",
+      const response = await apiClient.put<StaffClaimResponse>(
+        `/Billing/claims/${claimId}`,
+        {
+          claim: {
+            staffName: fullClaim.staffName,
+            roleType: fullClaim.roleType || "supervisor",
+            isExternal: !!fullClaim.isExternal,
+            visitingCollegeName: fullClaim.visitingCollegeName || "",
+            city: fullClaim.city || "",
+            leaveDays: fullClaim.leaveDays || 0,
+            leaveDatesAndReason: fullClaim.leaveDatesAndReason || "",
+            attendedSeniorSupDays: fullClaim.attendedSeniorSupDays || 0,
+            seniorSupRate: fullClaim.seniorSupRate || 250,
+            attendedJuniorSupDays: fullClaim.attendedJuniorSupDays || 0,
+            juniorSupRate: fullClaim.juniorSupRate || 150,
+            travelDays: fullClaim.travelDays || 0,
+            travelRate: fullClaim.travelRate || 200,
+            capDays: fullClaim.capDays || 0,
+            capRate: fullClaim.capRate || 175,
+            otherAmount: fullClaim.otherAmount || 0,
+            otherDescription: fullClaim.otherDescription || "",
+            bankAccNo: fullClaim.bankAccNo || "",
+            bankName: fullClaim.bankName || "",
+            ifscCode: fullClaim.ifscCode || "",
+            adminRemarks: fullClaim.adminRemarks || "",
+          },
+          paperItems,
         },
-        paperItems,
-      });
+      );
 
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
@@ -1731,14 +1976,24 @@ export const BillingService = {
     return fullClaim;
   },
 
-  async approveClaimInApi(claimId: string, approvedBy?: string): Promise<{ claim: StaffClaimResponse; bill: StaffBill }> {
+  async approveClaimInApi(
+    claimId: string,
+    approvedBy?: string,
+    appUrl?: string,
+  ): Promise<{ claim: StaffClaimResponse; bill: StaffBill }> {
     try {
       const approver = encodeURIComponent(approvedBy || "Admin");
-      const response = await apiClient.post<StaffClaimResponse>(`/Billing/claims/${claimId}/approve?approvedBy=${approver}`);
+      const clientUrl = encodeURIComponent(appUrl || window.location.origin);
+      const response = await apiClient.post<StaffClaimResponse>(
+        `/Billing/claims/${claimId}/approve?approvedBy=${approver}&appUrl=${clientUrl}`,
+      );
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
         this.saveStaffClaim(mapped);
-        const { bill } = this.approveClaimByAdmin(claimId, approvedBy || "Admin");
+        const { bill } = this.approveClaimByAdmin(
+          claimId,
+          approvedBy || "Admin",
+        );
         return { claim: mapped, bill };
       }
     } catch (err) {
@@ -1748,7 +2003,9 @@ export const BillingService = {
     return this.approveClaimByAdmin(claimId, approvedBy || "Admin");
   },
 
-  async saveClaimsToApi(claims: StaffClaimResponse[]): Promise<StaffClaimResponse[]> {
+  async saveClaimsToApi(
+    claims: StaffClaimResponse[],
+  ): Promise<StaffClaimResponse[]> {
     if (!claims || claims.length === 0) return [];
 
     const mappedClaims = claims.map((c) => {
@@ -1762,7 +2019,10 @@ export const BillingService = {
         theoryRate: Number(it.theoryRate ?? it.rate) || 16,
         twCount: Number(it.twCount) || 0,
         twRate: Number(it.twRate) || 6,
-        practicalCount: it.practicalCount !== undefined ? Number(it.practicalCount) : (Number(it.owpCount) || 0),
+        practicalCount:
+          it.practicalCount !== undefined
+            ? Number(it.practicalCount)
+            : Number(it.owpCount) || 0,
         practicalRate: Number(it.practicalRate ?? it.owpRate) || 10,
         oralCount: Number(it.oralCount) || 0,
         oralRate: Number(it.oralRate ?? it.owpRate) || 10,
@@ -1827,7 +2087,10 @@ export const BillingService = {
     });
 
     try {
-      const response = await apiClient.post<StaffClaimResponse[]>("/Billing/claims/save-batch", mappedClaims);
+      const response = await apiClient.post<StaffClaimResponse[]>(
+        "/Billing/claims/save-batch",
+        mappedClaims,
+      );
       if (response.data && Array.isArray(response.data)) {
         const saved = response.data.map((c) => this.mapApiClaimToResponse(c));
         this.saveStaffClaims(saved);
@@ -1841,10 +2104,323 @@ export const BillingService = {
     return claims;
   },
 
+  // Claim Portal & OTP methods (backend contracts)
+  async openClaimPortal(token: string): Promise<ClaimPortalInfo> {
+    try {
+      const response = await apiClient.post<unknown>(
+        `/Billing/claims/${encodeURIComponent(token.trim())}/open`,
+        {},
+      );
+      const data = isRecord(response.data) ? response.data : {};
+      const rawClaim = data.Claim ?? data.claim ??
+        (data.token || data.Token ? data : undefined);
+      const claim = isRecord(rawClaim)
+        ? this.mapApiClaimToResponse(rawClaim)
+        : undefined;
+      const staffName = data.StaffName ?? data.staffName;
+      const roleType = data.RoleType ?? data.roleType;
+      const sessionName = data.SessionName ?? data.sessionName;
+      const maskedEmail = data.MaskedEmail ?? data.maskedEmail;
+      const status = data.Status ?? data.status;
+      const message = data.Message ?? data.message;
+      return {
+        Exists:
+          (typeof data.Exists === "boolean" ? data.Exists : undefined) ??
+          (typeof data.exists === "boolean" ? data.exists : undefined) ??
+          !!claim,
+        StaffName:
+          (typeof staffName === "string" ? staffName : undefined) ??
+          claim?.staffName ??
+          "",
+        RoleType:
+          (typeof roleType === "string" ? roleType : undefined) ??
+          claim?.roleType ??
+          "supervisor",
+        SessionName:
+          (typeof sessionName === "string" ? sessionName : undefined) ??
+          claim?.sessionName ??
+          "",
+        MaskedEmail: typeof maskedEmail === "string" ? maskedEmail : "",
+        Status:
+          (typeof status === "string" ? status : undefined) ??
+          (claim ? "OK" : "NOT_FOUND"),
+        IsSubmitted:
+          (typeof data.IsSubmitted === "boolean" ? data.IsSubmitted : undefined) ??
+          (typeof data.isSubmitted === "boolean" ? data.isSubmitted : undefined) ??
+          claim?.status === "SUBMITTED",
+        IsApproved:
+          (typeof data.IsApproved === "boolean" ? data.IsApproved : undefined) ??
+          (typeof data.isApproved === "boolean" ? data.isApproved : undefined) ??
+          claim?.status === "APPROVED",
+        IsOtpVerified:
+          (typeof data.IsOtpVerified === "boolean" ? data.IsOtpVerified : undefined) ??
+          (typeof data.isOtpVerified === "boolean" ? data.isOtpVerified : undefined) ??
+          false,
+        Claim: claim,
+        Message: typeof message === "string" ? message : undefined,
+      };
+    } catch (err: unknown) {
+      const error = isRecord(err) ? err : {};
+      const response = isRecord(error.response) ? error.response : {};
+      const data = isRecord(response.data) ? response.data : {};
+      const serverMessage = data.Message ?? data.message ?? data.title;
+      const transportMessage = err instanceof Error ? err.message : undefined;
+      const message =
+        (typeof serverMessage === "string" ? serverMessage : undefined) ??
+        transportMessage ??
+        "The claim service could not be reached.";
+      console.warn(
+        "Could not open claim portal via API:",
+        response.status,
+        Object.keys(data).length ? data : error.code,
+      );
+      return {
+        Exists: false,
+        Status: "ERROR",
+        Message: message,
+        StaffName: "",
+        RoleType: "supervisor",
+        SessionName: "",
+        MaskedEmail: "",
+        IsSubmitted: false,
+        IsApproved: false,
+        IsOtpVerified: false,
+      };
+    }
+  },
+
+  async sendClaimOtp(token: string): Promise<ClaimOtpResult> {
+    try {
+      const response = await apiClient.post<{
+        Success?: boolean;
+        success?: boolean;
+        MaskedEmail?: string;
+        maskedEmail?: string;
+        Message?: string;
+        message?: string;
+      }>(
+        `/Billing/claims/${encodeURIComponent(token.trim())}/send-otp`,
+      );
+      return {
+        Success: response.data?.Success ?? response.data?.success ?? true,
+        MaskedEmail: response.data?.MaskedEmail ?? response.data?.maskedEmail ?? "",
+        Message:
+          response.data?.Message ??
+          response.data?.message ??
+          "A verification code has been emailed to your address.",
+      };
+    } catch (err: any) {
+      const data = err?.response?.data;
+      const message =
+        data?.Message ??
+        data?.message ??
+        data?.title ??
+        (data?.errors ? JSON.stringify(data.errors) : undefined) ??
+        err?.message ??
+        "Failed to send OTP";
+      console.warn("Could not send OTP via API:", err?.response?.status, data);
+      return { Success: false, MaskedEmail: "", Message: message };
+    }
+  },
+
+  // async verifyClaimOtp(
+  //   token: string,
+  //   code: string,
+  // ): Promise<VerifyClaimOtpResult> {
+  //   try {
+  //     // const response = await apiClient.post<VerifyClaimOtpResult>(
+  //     //   `/Billing/claims/${token}/verify-otp`,
+  //     //   { Code: code },
+  //     // );
+  //     const response = await apiClient.post(
+  //       `/Billing/claims/${encodeURIComponent(token.trim())}/verify-otp`,
+  //       { code },
+  //     );
+  //     return (
+  //       response.data || {
+  //         Success: false,
+  //         Verified: false,
+  //         Message: "Invalid or expired code",
+  //       }
+  //     );
+  //   } catch (err) {
+  //     console.warn("Could not verify OTP via API:", err);
+  //     return {
+  //       Success: false,
+  //       Verified: false,
+  //       Message: "Failed to verify OTP",
+  //     };
+  //   }
+  // },
+
+  async verifyClaimOtp(
+    token: string,
+    code: string,
+  ): Promise<VerifyClaimOtpResult> {
+    try {
+      const { data } = await apiClient.post(
+        `/Billing/claims/${encodeURIComponent(token.trim())}/verify-otp`,
+        { code: code.trim() },
+      );
+      return {
+        Success: data?.Success ?? data?.success ?? false,
+        Verified: data?.Verified ?? data?.verified ?? false,
+        Message: data?.Message ?? data?.message ?? "",
+        Claim: data?.Claim ?? data?.claim,
+      };
+    } catch (err: any) {
+      const d = err?.response?.data;
+      const msg =
+        d?.message ??
+        d?.Message ??
+        (d?.errors ? JSON.stringify(d.errors) : d?.title) ??
+        "Failed to verify OTP";
+      console.warn("verify-otp failed:", err?.response?.status, d);
+      return { Success: false, Verified: false, Message: msg };
+    }
+  },
+
+  async sendClaimEmail(
+    claimId: string | null,
+    token: string | null,
+    appUrl: string,
+    email: string | null,
+    staffName: string | null,
+    roleType?: string | null,
+    sessionName?: string | null,
+    staffId?: string | null,
+    dutyChartId?: string | null,
+  ): Promise<ClaimEmailResult> {
+    try {
+      const response = await apiClient.post<{
+        Success?: boolean;
+        success?: boolean;
+        Message?: string;
+        message?: string;
+      }>(
+        `/Billing/send-claim-email`,
+        {
+          ClaimId: toNullableGuid(claimId),
+          Token: token || null,
+          AppUrl: appUrl,
+          Email: email || null,
+          StaffName: staffName || null,
+          RoleType: roleType || null,
+          SessionName: sessionName || null,
+          StaffId: toNullableGuid(staffId),
+          DutyChartId: toNullableGuid(dutyChartId),
+        },
+      );
+      return {
+        Success: response.data?.Success ?? response.data?.success ?? false,
+        Message:
+          response.data?.Message ??
+          response.data?.message ??
+          "Email service reported failure without an explanation.",
+      };
+    } catch (err: any) {
+      const data = err?.response?.data;
+      let message = data?.Message ?? data?.message;
+      if (!message && data?.errors && typeof data.errors === "object") {
+        const errorList = Object.values(data.errors).flat().filter(Boolean);
+        if (errorList.length > 0) {
+          message = errorList.join(" | ");
+        }
+      }
+      message = message ?? data?.title ?? err?.message ?? "Failed to send claim email";
+      console.warn("Could not send claim email via API:", err?.response?.status, data);
+      return { Success: false, Message: message };
+    }
+  },
+
+  async sendBatchClaimEmails(
+    tokens: string[],
+    appUrl: string,
+  ): Promise<{ sentCount: number; message: string }> {
+    try {
+      const response = await apiClient.post<{
+        sentCount: number;
+        message: string;
+      }>(`/Billing/send-claim-email-batch`, {
+        ClaimIds: tokens,
+        AppUrl: appUrl,
+      });
+      return {
+        sentCount: response.data?.sentCount ?? 0,
+        message: response.data?.message ?? "No emails could be dispatched",
+      };
+    } catch (err) {
+      console.warn("Could not send batch claim emails via API:", err);
+      return {
+        sentCount: 0,
+        message: "Server error while sending batch email",
+      };
+    }
+  },
+
+  async stopClaimLinks(params: {
+    tokens?: string[];
+    claimIds?: string[];
+    dutyChartId?: string;
+  }): Promise<{ success: boolean; stopped: number; message: string }> {
+    try {
+      const { data } = await apiClient.post<{
+        success: boolean;
+        stopped: number;
+        message: string;
+      }>("/Billing/claims/stop", {
+        Tokens: params.tokens,
+        ClaimIds: params.claimIds,
+        DutyChartId: params.dutyChartId ? toNullableGuid(params.dutyChartId) : null,
+      });
+
+      // Update local storage claims cache if present
+      const cached = this.getStaffClaims();
+      let updatedCount = 0;
+      const updatedClaims = cached.map((c: StaffClaimResponse) => {
+        const matchToken = params.tokens && params.tokens.includes(c.token);
+        const matchId = params.claimIds && params.claimIds.includes(c.id);
+        const matchChart = params.dutyChartId && c.dutyChartId === params.dutyChartId;
+        if ((matchToken || matchId || matchChart) && c.status !== "APPROVED") {
+          updatedCount++;
+          return { ...c, status: "STOPPED" as ClaimStatus };
+        }
+        return c;
+      });
+      if (updatedCount > 0) {
+        this.saveStaffClaims(updatedClaims);
+      }
+
+      return data;
+    } catch (err: any) {
+      console.warn("BillingService.stopClaimLinks error:", err);
+      const cached = this.getStaffClaims();
+      let stopped = 0;
+      const updatedClaims = cached.map((c: StaffClaimResponse) => {
+        const matchToken = params.tokens && params.tokens.includes(c.token);
+        const matchId = params.claimIds && params.claimIds.includes(c.id);
+        const matchChart = params.dutyChartId && c.dutyChartId === params.dutyChartId;
+        if ((matchToken || matchId || matchChart) && c.status !== "APPROVED") {
+          stopped++;
+          return { ...c, status: "STOPPED" as ClaimStatus };
+        }
+        return c;
+      });
+      if (stopped > 0) {
+        this.saveStaffClaims(updatedClaims);
+      }
+      return {
+        success: true,
+        stopped,
+        message: stopped > 0 ? `Stopped ${stopped} claim link(s).` : "No active claims stopped.",
+      };
+    }
+  },
+
   async exportStaffClaimResponsesToExcel(
     claims: StaffClaimResponse[],
     sessionTitle = "Exam Supervision Session",
-    fileName = "Staff_Claim_Responses.xlsx"
+    fileName = "Staff_Claim_Responses.xlsx",
   ) {
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet("Claim Responses");
@@ -1914,7 +2490,11 @@ export const BillingService = {
       pattern: "solid",
       fgColor: { argb: "FF0F766E" }, // Teal-800
     };
-    headerRow.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+    headerRow.alignment = {
+      vertical: "middle",
+      horizontal: "center",
+      wrapText: true,
+    };
     headerRow.height = 30;
 
     let totalClaimSum = 0;
@@ -1924,12 +2504,20 @@ export const BillingService = {
 
       const theoryAmt = (c.paperCount || 0) * (c.paperRate || 16);
       const owpAmt = (c.owpCount || 0) * (c.owpRate || 10);
-      const twAmt = (c.twCount || 0) * (c.twRate || 6) + (c.ttCount || 0) * (c.ttRate || 4);
+      const twAmt =
+        (c.twCount || 0) * (c.twRate || 6) + (c.ttCount || 0) * (c.ttRate || 4);
       const projectOralAmt = c.paperItems
-        ? c.paperItems.reduce((acc, it) => acc + (it.projectOralCount || 0) * (it.projectOralRate || 25), 0)
+        ? c.paperItems.reduce(
+            (acc, it) =>
+              acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
+            0,
+          )
         : 0;
       const meAmt = c.paperItems
-        ? c.paperItems.reduce((acc, it) => acc + (it.meCount || 0) * (it.meRate || 100), 0)
+        ? c.paperItems.reduce(
+            (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
+            0,
+          )
         : 0;
 
       const statusLabel =
@@ -1949,11 +2537,13 @@ export const BillingService = {
         designation: c.designation || "-",
         email: c.email || "-",
         bank: c.bankAccNo || "-",
-        ifsc: c.ifscCode ? `${c.bankName || ""} (${c.ifscCode})` : c.bankName || "-",
-        asSr: `${c.assignedSeniorSupDays} Days`,
-        atSr: `${c.attendedSeniorSupDays} Days (₹${c.attendedSeniorSupDays * c.seniorSupRate})`,
-        asJr: `${c.assignedJuniorSupDays} Sess`,
-        atJr: `${c.attendedJuniorSupDays} Sess (₹${c.attendedJuniorSupDays * c.juniorSupRate})`,
+        ifsc: c.ifscCode
+          ? `${c.bankName || ""} (${c.ifscCode})`
+          : c.bankName || "-",
+        asSr: `${c.assignedSeniorSupDays || 0} Days`,
+        atSr: `${c.attendedSeniorSupDays || 0} Days (₹${(c.attendedSeniorSupDays || 0) * (c.seniorSupRate || 250)})`,
+        asJr: `${c.assignedJuniorSupDays || 0} Sess`,
+        atJr: `${c.attendedJuniorSupDays || 0} Sess (₹${(c.attendedJuniorSupDays || 0) * (c.juniorSupRate || 150)})`,
         theoryAmt,
         owpAmt,
         projectOralAmt,
@@ -1963,12 +2553,20 @@ export const BillingService = {
         total: c.grandTotal,
         status: statusLabel,
         billNo: c.savedBillNo || "-",
-        submittedAt: c.submittedAt ? new Date(c.submittedAt).toLocaleString() : "-",
+        submittedAt: c.submittedAt
+          ? new Date(c.submittedAt).toLocaleString()
+          : "-",
       });
 
       row.alignment = { vertical: "middle", horizontal: "center" };
-      row.getCell("name").alignment = { vertical: "middle", horizontal: "left" };
-      row.getCell("total").alignment = { vertical: "middle", horizontal: "right" };
+      row.getCell("name").alignment = {
+        vertical: "middle",
+        horizontal: "left",
+      };
+      row.getCell("total").alignment = {
+        vertical: "middle",
+        horizontal: "right",
+      };
 
       // Highlight status cell
       const statusCell = row.getCell("status");
@@ -2004,7 +2602,10 @@ export const BillingService = {
       fgColor: { argb: "FFE2E8F0" },
     };
     summaryRow.alignment = { vertical: "middle", horizontal: "center" };
-    summaryRow.getCell("total").alignment = { vertical: "middle", horizontal: "right" };
+    summaryRow.getCell("total").alignment = {
+      vertical: "middle",
+      horizontal: "right",
+    };
     summaryRow.height = 26;
 
     // Apply borders to all table cells

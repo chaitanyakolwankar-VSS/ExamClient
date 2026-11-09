@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import Swal from "sweetalert2";
 import {
   AlertCircle,
   ArrowRight,
+  Ban,
   Building2,
   Calendar,
   CheckCircle2,
   Clock,
   Download,
+  Edit3,
   Eye,
   FileCheck,
   FileText,
@@ -29,19 +31,53 @@ import {
   BillingService,
   numberToWords,
 } from "../../services/BillingService";
-import type { BillItem, ClaimPortalInfo, StaffClaimResponse } from "../../services/BillingService";
+import type { BillItem, StaffClaimResponse } from "../../services/BillingService";
 import BillingClaimPdfModal from "../Staff/Staff Admin/BillingClaimPdfModal";
+import collegedetailService from "../../services/collegedetailService";
+import apiClient from "../../api/Client";
 
 export default function StaffBillingClaim() {
   const [searchParams] = useSearchParams();
   const [token, setToken] = useState("");
   const [claim, setClaim] = useState<StaffClaimResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [claimLoadError, setClaimLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+  const [collegeBanner, setCollegeBanner] = useState<string | null>(null);
+
+  // Load college banner from College Details form
+  useEffect(() => {
+    collegedetailService
+      .getCollege()
+      .then((c) => {
+        if (c?.bannerUrl) {
+          const path = c.bannerUrl.trim();
+          if (/^(data:|blob:|https?:\/\/)/i.test(path)) {
+            setCollegeBanner(path);
+          } else {
+            apiClient
+              .get<Blob>("/Files", {
+                params: { path },
+                responseType: "blob",
+              })
+              .then((res) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === "string") {
+                    setCollegeBanner(reader.result);
+                  }
+                };
+                reader.readAsDataURL(res.data);
+              })
+              .catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // OTP Verification States
-  const [portalInfo, setPortalInfo] = useState<ClaimPortalInfo | null>(null);
   const [isVerified, setIsVerified] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
@@ -50,6 +86,7 @@ export default function StaffBillingClaim() {
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpSuccess, setOtpSuccess] = useState<string | null>(null);
+  const otpVerificationInFlight = useRef(false);
 
   // Countdown for OTP resend cooldown
   useEffect(() => {
@@ -86,6 +123,7 @@ export default function StaffBillingClaim() {
   const [bankName, setBankName] = useState("");
   const [ifscCode, setIfscCode] = useState("");
   const [remarks, setRemarks] = useState("");
+  const [isUnlockedForEdit, setIsUnlockedForEdit] = useState(false);
 
   // Extract token from URL hash or query
   useEffect(() => {
@@ -107,25 +145,21 @@ export default function StaffBillingClaim() {
       }
 
       setLoading(true);
-      // Fetch price sets, claim metadata, and portal verification state
-      const [sets, pInfo, found] = await Promise.all([
+      const [sets, pInfo] = await Promise.all([
         BillingService.fetchPriceSetsFromApi(),
-        BillingService.openClaimPortal(token).catch(() => null),
-        BillingService.fetchClaimByTokenFromApi(token),
+        BillingService.openClaimPortal(token),
       ]);
 
       if (!isMounted) return;
 
-      if (pInfo) {
-        setPortalInfo(pInfo);
-        if (pInfo.isOtpVerified || pInfo.isApproved) {
-          setIsVerified(true);
-        }
+      if (pInfo.IsOtpVerified) {
+        setIsVerified(true);
       }
 
-      const activeClaim = found || pInfo?.claim;
+      const activeClaim = pInfo.Claim || null;
 
       if (activeClaim) {
+        setClaimLoadError(null);
         // Look up assigned Price Set or Default Price Set
         const pSet = activeClaim.priceSetId
           ? sets.find((s) => s.id === activeClaim.priceSetId)
@@ -225,6 +259,48 @@ export default function StaffBillingClaim() {
         setBankName(activeClaim.bankName || "");
         setIfscCode(activeClaim.ifscCode || "");
         setRemarks(activeClaim.remarks || "");
+      } else if (pInfo.Status === "STOPPED") {
+        setClaimLoadError(
+          pInfo.Message || "This remuneration claim link has been stopped by the exam administrator. Please request a new link from the Exam Section."
+        );
+        setClaim({
+          id: "",
+          token: token,
+          staffName: pInfo.StaffName || "Faculty Member",
+          roleType: pInfo.RoleType || "supervisor",
+          sessionName: pInfo.SessionName || "Supervision Letter Session",
+          email: pInfo.MaskedEmail || "",
+          status: "STOPPED",
+          grandTotal: 0,
+          amountInWords: "",
+          collegeName: "",
+        } as any);
+      } else if (pInfo.Exists) {
+        setClaimLoadError(null);
+        setClaim({
+          id: "",
+          token: token,
+          staffName: pInfo.StaffName || "Faculty Member",
+          roleType: pInfo.RoleType || "supervisor",
+          sessionName: pInfo.SessionName || "Supervision Letter Session",
+          email: pInfo.MaskedEmail || "",
+          status: (pInfo.Status as any) || "LINK_SENT",
+          grandTotal: 0,
+          amountInWords: "",
+          collegeName: "",
+          attendedSeniorSupDays: 0,
+          attendedJuniorSupDays: 0,
+          paperCount: 0,
+          owpCount: 0,
+          twCount: 0,
+          bankAccNo: "",
+          bankName: "",
+          ifscCode: "",
+        } as any);
+      } else if (pInfo.Status === "ERROR") {
+        setClaimLoadError(
+          pInfo.Message || "The claim service could not be reached. Please try again later."
+        );
       }
       setLoading(false);
     }
@@ -244,9 +320,13 @@ export default function StaffBillingClaim() {
     setOtpSuccess(null);
     try {
       const res = await BillingService.sendClaimOtp(token);
+      if (!res.Success) {
+        setOtpError(res.Message || "Failed to send verification code. Please try again.");
+        return;
+      }
       setOtpSent(true);
       setOtpCooldown(60);
-      setOtpSuccess(res.message || "A 6-digit verification code has been emailed to your address.");
+      setOtpSuccess(res.Message || "A 6-digit verification code has been emailed to your address.");
     } catch (err: any) {
       setOtpError(err?.message || "Failed to send verification code. Please try again.");
     } finally {
@@ -256,19 +336,40 @@ export default function StaffBillingClaim() {
 
   // Handle Verify OTP
   const handleVerifyOtp = async (codeToVerify?: string) => {
+    if (otpVerificationInFlight.current) return;
     const code = (codeToVerify || otpCode).trim();
     if (code.length !== 6) {
       setOtpError("Please enter the complete 6-digit verification code.");
       return;
     }
+    otpVerificationInFlight.current = true;
     setOtpVerifying(true);
     setOtpError(null);
     try {
       const res = await BillingService.verifyClaimOtp(token, code);
-      if (res.verified) {
+      if (res.Verified) {
         setIsVerified(true);
-        if (res.claim) {
-          setClaim(res.claim);
+        if (res.Claim) {
+          const c = res.Claim;
+          setClaim(c);
+          setAttendedSeniorSupDays(c.attendedSeniorSupDays || c.assignedSeniorSupDays || 0);
+          setAttendedJuniorSupDays(c.attendedJuniorSupDays || c.assignedJuniorSupDays || 0);
+          setTravelDays(c.travelDays || 0);
+          setCapDays(c.capDays || 0);
+          setPaperCount(c.paperCount || 0);
+          setPaperSubject(c.paperSubject || "");
+          if (c.paperItems && c.paperItems.length > 0) {
+            setPaperItems(c.paperItems);
+          }
+          setOwpCount(c.owpCount || 0);
+          setOwpSubject(c.owpSubject || "");
+          setTwCount(c.twCount || 0);
+          setOtherAmount(c.otherAmount || 0);
+          setOtherDescription(c.otherDescription || "");
+          setBankAccNo(c.bankAccNo || "");
+          setBankName(c.bankName || "");
+          setIfscCode(c.ifscCode || "");
+          setRemarks(c.remarks || "");
         }
         Swal.fire({
           icon: "success",
@@ -278,11 +379,12 @@ export default function StaffBillingClaim() {
           showConfirmButton: false,
         });
       } else {
-        setOtpError(res.message || "Invalid verification code.");
+        setOtpError(res.Message || "Invalid verification code.");
       }
     } catch (err: any) {
       setOtpError(err?.message || "Invalid or expired code. Please request a new one.");
     } finally {
+      otpVerificationInFlight.current = false;
       setOtpVerifying(false);
     }
   };
@@ -535,6 +637,29 @@ export default function StaffBillingClaim() {
       return;
     }
 
+    for (let i = 0; i < paperItems.length; i++) {
+      const it = paperItems[i];
+      const hasDuties =
+        (Number(it.theoryCount ?? it.count) || 0) > 0 ||
+        (Number(it.twCount) || 0) > 0 ||
+        (Number(it.practicalCount ?? it.owpCount) || 0) > 0 ||
+        (Number(it.oralCount) || 0) > 0 ||
+        (Number(it.projectOralCount) || 0) > 0 ||
+        (Number(it.meCount) || 0) > 0 ||
+        (Number(it.ttCount) || 0) > 0 ||
+        (Number(it.count) || 0) > 0;
+
+      if ((hasDuties || paperItems.length > 1) && !it.subject.trim()) {
+        Swal.fire({
+          icon: "warning",
+          title: "Subject Name Mandatory",
+          text: `Please enter the Subject Name for Subject #${i + 1} (${it.semester || "Sem-3"}) before submitting.`,
+          confirmButtonColor: "#4f46e5",
+        });
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const validPaperItems = paperItems.filter(
@@ -561,8 +686,6 @@ export default function StaffBillingClaim() {
       const primarySem = validPaperItems[0]?.semester || "Sem-3";
 
       const updated = await BillingService.submitClaimToApi(token, {
-        leaveDays: 0,
-        leaveDatesAndReason: "",
         attendedSeniorSupDays: isModerator ? 0 : Number(attendedSeniorSupDays) || 0,
         attendedJuniorSupDays: isModerator ? 0 : Number(attendedJuniorSupDays) || 0,
         travelDays: isExternal ? Number(travelDays) || 0 : 0,
@@ -588,47 +711,21 @@ export default function StaffBillingClaim() {
       });
 
       setClaim(updated);
+      setIsUnlockedForEdit(false);
 
       Swal.fire({
         icon: "success",
-        title: isModerator ? "Moderation Bill Submitted Successfully!" : "Claim Submitted Successfully!",
-        html: isModerator
-          ? showPricing
-            ? `
-            <div style="font-size: 13px; text-align: left; line-height: 1.5;">
-              <p>Your moderation remuneration claim of <b>₹ ${updated.grandTotal.toLocaleString()}</b> has been submitted to the Exam Office.</p>
-              <p style="margin-top: 8px; color: #475569;">
-                The bill has been forwarded for admin verification and payment sanction.
-              </p>
-            </div>
-          `
-            : `
-            <div style="font-size: 13px; text-align: left; line-height: 1.5;">
-              <p>Your moderation particulars and bank details have been submitted to the Exam Office.</p>
-              <p style="margin-top: 8px; color: #475569;">
-                The bill has been forwarded for admin verification and payment sanction.
-              </p>
-            </div>
-          `
-          : showPricing
-          ? `
-          <div style="font-size: 13px; text-align: left; line-height: 1.5;">
-            <p>Your remuneration claim of <b>₹ ${updated.grandTotal.toLocaleString()}</b> has been submitted to the Exam Office.</p>
+        title: "Thank you for your response!",
+        html: `
+          <div style="font-size: 13.5px; text-align: left; line-height: 1.6;">
+            <p>Your examination remuneration claim has been successfully submitted to the Exam Office.</p>
             <p style="margin-top: 8px; color: #475569;">
-              You will receive an email confirmation once the Admin approves your response.
-            </p>
-          </div>
-        `
-          : `
-          <div style="font-size: 13px; text-align: left; line-height: 1.5;">
-            <p>Your duty attendances and remuneration claim have been submitted to the Exam Office.</p>
-            <p style="margin-top: 8px; color: #475569;">
-              You will receive an email confirmation once the Admin approves your response.
+              The claim is now locked for Admin verification. Once approved, you will receive an official email confirmation with an OTP link to preview and download your bill.
             </p>
           </div>
         `,
-        confirmButtonText: "OK",
-        confirmButtonColor: "#4f46e5",
+        confirmButtonText: "Done",
+        confirmButtonColor: "#16a34a",
       });
     } catch (err: any) {
       Swal.fire({
@@ -662,12 +759,34 @@ export default function StaffBillingClaim() {
             <AlertCircle className="size-8" />
           </div>
           <h1 className="mt-4 text-xl font-bold text-gray-900 dark:text-white">
-            Claim Link Not Recognized
+            {claimLoadError ? "Claim Service Unavailable" : "Claim Link Not Recognized"}
           </h1>
           <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-            This remuneration claim link could not be found or has expired. Please verify the link
-            from your college email or contact the Exam Office.
+            {claimLoadError
+              ? `The claim could not be loaded because the server request failed (${claimLoadError}). Please try again later or contact the Exam Office.`
+              : "This remuneration claim link could not be found or has expired. Please verify the link from your college email or contact the Exam Office."}
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (claim.status === "STOPPED") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 p-4 dark:bg-gray-950">
+        <div className="max-w-md rounded-2xl border border-amber-200 bg-white p-8 text-center shadow-xl dark:border-amber-900/50 dark:bg-gray-900">
+          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-amber-100 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400">
+            <Ban className="size-8" />
+          </div>
+          <h1 className="mt-4 text-xl font-bold text-gray-900 dark:text-white">
+            Claim Link Deactivated
+          </h1>
+          <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+            {claimLoadError || "This remuneration claim link has been stopped or deactivated by the Exam Office."}
+          </p>
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-300">
+            If you need to submit or modify your remuneration details, please contact the Examination Section to receive a fresh claim link.
+          </div>
         </div>
       </div>
     );
@@ -676,27 +795,30 @@ export default function StaffBillingClaim() {
   // ==========================================
   // CASE 0: OTP VERIFICATION CHALLENGE
   // ==========================================
-  if (!isVerified && claim.status !== "APPROVED") {
-    const maskedEmail = portalInfo?.maskedEmail || (claim.email ? claim.email.replace(/(?<=^.{2}).(?=[^@]*?@)/g, "*") : "your registered email");
+  if (!isVerified && (claim.status !== "SUBMITTED" || isUnlockedForEdit)) {
+    const isApprovedClaim = claim.status === "APPROVED";
+
     return (
       <>
         <PageMeta
-          title="Verify Identity | Examination Remuneration Claim"
+          title={isApprovedClaim ? "Verify Identity | Access Approved Bill" : "Verify Identity | Examination Remuneration Claim"}
           description="Verify your registered email with 6-digit OTP to access your examination remuneration claim."
         />
 
         <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/30 to-blue-50/40 p-4 dark:from-gray-950 dark:via-gray-900 dark:to-gray-950">
           <div className="w-full max-w-lg overflow-hidden rounded-3xl border border-indigo-100 bg-white shadow-2xl dark:border-indigo-950 dark:bg-gray-900">
             {/* Top Security Banner */}
-            <div className="bg-gradient-to-r from-indigo-600 via-blue-600 to-indigo-700 px-6 py-8 text-center text-white">
+            <div className={`bg-gradient-to-r ${isApprovedClaim ? "from-emerald-600 to-teal-700" : "from-indigo-600 via-blue-600 to-indigo-700"} px-6 py-8 text-center text-white`}>
               <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-xs ring-4 ring-white/10 shadow-inner">
                 <ShieldCheck className="size-8 text-white" />
               </div>
               <h2 className="mt-4 text-xl font-black tracking-tight sm:text-2xl">
-                Identity Verification
+                {isApprovedClaim ? "Approved Bill Verification" : "Identity Verification"}
               </h2>
               <p className="mt-1 text-xs text-indigo-100/90 font-medium">
-                Examination Remuneration & Duty Billing Portal
+                {isApprovedClaim
+                  ? "Verify your registered email to preview and download your approved bill"
+                  : "Examination Remuneration & Duty Billing Portal"}
               </p>
             </div>
 
@@ -720,18 +842,20 @@ export default function StaffBillingClaim() {
             <div className="p-6 sm:p-8">
               {!otpSent ? (
                 <div className="text-center">
-                  <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400">
+                  <div className={`mx-auto flex size-12 items-center justify-center rounded-full ${isApprovedClaim ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400" : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"}`}>
                     <Mail className="size-6" />
                   </div>
                   <h3 className="mt-3 text-base font-bold text-gray-900 dark:text-white">
                     One-Time Password Required
                   </h3>
                   <p className="mt-1.5 text-xs text-gray-600 dark:text-gray-400 leading-relaxed max-w-sm mx-auto">
-                    To protect sensitive financial and bank account information, an OTP verification code will be sent to your registered email:
+                    {isApprovedClaim
+                      ? "To protect sensitive financial and bank account details on your approved bill, a verification code will be sent to your registered email:"
+                      : "To protect sensitive financial and bank account information, an OTP verification code will be sent to your registered email:"}
                   </p>
                   
                   <div className="my-4 inline-block rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-2 font-mono text-xs font-bold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300">
-                    {maskedEmail}
+                    {claim.email || "Registered College Email"}
                   </div>
 
                   {otpError && (
@@ -771,7 +895,6 @@ export default function StaffBillingClaim() {
                       A 6-digit OTP has been dispatched to:
                     </p>
                     <p className="font-mono text-xs font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
-                      {maskedEmail}
                     </p>
                   </div>
 
@@ -804,7 +927,6 @@ export default function StaffBillingClaim() {
                       onChange={(v) => {
                         setOtpCode(v);
                         setOtpError(null);
-                        if (v.length === 6) handleVerifyOtp(v);
                       }}
                     >
                       <InputOTPGroup className="gap-2 sm:gap-2.5">
@@ -861,41 +983,54 @@ export default function StaffBillingClaim() {
   }
 
   // ==========================================
-  // CASE 1: APPROVED STATE (LINK CLOSED)
+  // CASE 1: APPROVED OR SUBMITTED STATE (LINK CLOSED)
   // ==========================================
-  if (claim.status === "APPROVED") {
+  if (claim.status === "APPROVED" || (claim.status === "SUBMITTED" && !isUnlockedForEdit)) {
+    const isApprovedState = claim.status === "APPROVED";
+
     return (
       <>
         <PageMeta
-          title="Response Approved | GradeSphere Exam Remuneration"
-          description="Your exam billing response has been approved by the Admin."
+          title={isApprovedState ? "Response Approved | GradeSphere Exam Remuneration" : "Thank You | GradeSphere Exam Remuneration"}
+          description={isApprovedState ? "Your exam billing response has been approved by the Admin." : "Thank you for submitting your exam billing response."}
         />
 
         <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 py-12 px-4 dark:from-gray-950 dark:to-gray-900">
           <div className="mx-auto max-w-2xl">
             {/* College Banner */}
             <div className="mb-6 text-center">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                {claim.collegeName || "VIVA Institute of Technology"}
-              </h2>
+              {collegeBanner ? (
+                <div className="flex justify-center mb-3">
+                  <img
+                    src={collegeBanner}
+                    alt={claim.collegeName || "College Banner"}
+                    className="max-h-20 max-w-full object-contain"
+                  />
+                </div>
+              ) : claim.collegeName ? (
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  {claim.collegeName}
+                </h2>
+              ) : null}
               <h1 className="text-2xl font-bold text-gray-800 dark:text-white/90">
                 Exam Remuneration Portal
               </h1>
             </div>
 
-            {/* Approved & Locked Card */}
-            <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-xl dark:border-emerald-900/50 dark:bg-gray-900">
+            {/* Approved / Submitted & Locked Card */}
+            <div className={`overflow-hidden rounded-2xl border ${isApprovedState ? "border-emerald-200 dark:border-emerald-900/50" : "border-emerald-200 dark:border-emerald-900/50"} bg-white shadow-xl dark:bg-gray-900`}>
               {/* Header Badge */}
-              <div className="bg-gradient-to-r from-emerald-600 to-teal-600 p-6 text-center text-white">
+              <div className={`bg-gradient-to-r ${isApprovedState ? "from-emerald-600 to-teal-600" : "from-emerald-600 via-teal-600 to-emerald-700"} p-6 text-center text-white`}>
                 <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-white/20">
                   <CheckCircle2 className="size-8 text-white" />
                 </div>
                 <h2 className="mt-3 text-2xl font-black tracking-tight">
-                  Your response has been approved
+                  {isApprovedState ? "Your response has been approved" : "Your form has been submitted"}
                 </h2>
                 <p className="mt-1 text-xs text-emerald-100">
-                  Your examination remuneration claim has been verified and
-                  sanctioned by the Admin.
+                  {isApprovedState
+                    ? "Your examination remuneration claim has been verified and sanctioned by the Admin. You can preview and download your official approved bill below."
+                    : "Thank you for your response! Your examination remuneration claim has been received by the Exam Office and is locked under Admin review."}
                 </p>
               </div>
 
@@ -903,11 +1038,12 @@ export default function StaffBillingClaim() {
               <div className="border-b border-gray-100 bg-emerald-50/50 p-4 text-xs text-emerald-900 dark:border-gray-800 dark:bg-emerald-950/20 dark:text-emerald-300">
                 <div className="flex items-center gap-2 font-semibold">
                   <Lock className="size-4 text-emerald-600" />
-                  <span>Email Link Closed</span>
+                  <span>{isApprovedState ? "Email Link Closed • Approved" : "Form Submitted • Link Closed"}</span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-400">
-                  This claim link is permanently locked and closed for further changes. Your approved
-                  statement and official PDF are ready below.
+                  {isApprovedState
+                    ? "This claim is approved and locked. Your official approved statement and PDF bill are ready for preview and download below."
+                    : "Thank you! Your response has been safely submitted and is now closed for further editing. Bill preview and download will become available once the Admin approves your response."}
                 </p>
               </div>
 
@@ -936,22 +1072,26 @@ export default function StaffBillingClaim() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-900">
-                    <span className="text-[11px] text-gray-500">Approved Bill No:</span>
-                    <p className="mt-1 font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">
-                      {claim.savedBillNo || "STF-APPROVED"}
+                    <span className="text-[11px] text-gray-500">
+                      {isApprovedState ? "Approved Bill No:" : "Claim Status:"}
+                    </span>
+                    <p className={`mt-1 font-mono text-sm font-bold ${isApprovedState ? "text-indigo-600 dark:text-indigo-400" : "text-amber-600 dark:text-amber-400"}`}>
+                      {isApprovedState ? (claim.savedBillNo || "STF-APPROVED") : "Under Review • Sanction Pending"}
                     </p>
                   </div>
 
                   <div className="rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-900">
                     <span className="text-[11px] text-gray-500">
-                      {showPricing ? "Sanctioned Remuneration:" : "Sanctioned Duties & Sessions:"}
+                      {showPricing
+                        ? (isApprovedState ? "Sanctioned Remuneration:" : "Claimed Remuneration:")
+                        : "Examination Workload:"}
                     </span>
                     <p
                       className={`mt-1 font-black ${
                         showPricing
-                          ? "text-lg text-emerald-600 dark:text-emerald-400"
+                          ? isApprovedState ? "text-lg text-emerald-600 dark:text-emerald-400" : "text-lg text-indigo-600 dark:text-indigo-400"
                           : "text-sm text-indigo-600 dark:text-indigo-400"
                       }`}
                     >
@@ -1171,24 +1311,38 @@ export default function StaffBillingClaim() {
                   </p>
                 </div>
 
-                {/* PDF Action Buttons */}
-                <div className="pt-2 flex flex-col gap-3 sm:flex-row">
-                  <button
-                    onClick={() => setShowPdfModal(true)}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700"
-                  >
-                    <Eye className="size-4" />
-                    <span>Preview Bill PDF</span>
-                  </button>
+                {/* PDF Action Buttons - Only accessible after admin approval */}
+                {isApprovedState ? (
+                  <div className="pt-2 flex flex-col gap-3 sm:flex-row">
+                    <button
+                      onClick={() => setShowPdfModal(true)}
+                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 cursor-pointer"
+                    >
+                      <Eye className="size-4" />
+                      <span>Preview Bill PDF</span>
+                    </button>
 
-                  <button
-                    onClick={() => setShowPdfModal(true)}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white py-3 text-xs font-bold text-gray-800 shadow-sm transition hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-                  >
-                    <Download className="size-4 text-emerald-600" />
-                    <span>Download Official PDF</span>
-                  </button>
-                </div>
+                    <button
+                      onClick={() => setShowPdfModal(true)}
+                      className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 py-3 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 cursor-pointer"
+                    >
+                      <Download className="size-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Download Official PDF</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="pt-2">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                      <div className="flex items-center gap-2 font-bold text-emerald-800 dark:text-emerald-300">
+                        <CheckCircle2 className="size-5 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-sm">Your form has been submitted</span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
+                        Your examination remuneration claim has been received by the Exam Office. The link is now closed and locked for audit. Once the Admin verifies and approves your claim, you will receive an official email confirmation with an OTP verification link to preview and download your sanctioned bill.
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1197,7 +1351,11 @@ export default function StaffBillingClaim() {
         {showPdfModal && (
           <BillingClaimPdfModal
             claim={claim}
-            collegeInfo={{ name: claim.collegeName }}
+            collegeInfo={{
+              name: claim.collegeName,
+              bannerUrl: collegeBanner || undefined,
+              bannerDataUrl: collegeBanner || undefined,
+            }}
             onClose={() => setShowPdfModal(false)}
           />
         )}
@@ -1219,9 +1377,19 @@ export default function StaffBillingClaim() {
         <div className="mx-auto max-w-6xl xl:max-w-7xl">
           {/* Header */}
           <div className="mb-6 text-center">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              {claim.collegeName || "VIVA Institute of Technology"}
-            </h2>
+            {collegeBanner ? (
+              <div className="flex justify-center mb-3">
+                <img
+                  src={collegeBanner}
+                  alt={claim.collegeName || "College Banner"}
+                  className="max-h-20 max-w-full object-contain"
+                />
+              </div>
+            ) : claim.collegeName ? (
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                {claim.collegeName}
+              </h2>
+            ) : null}
             <h1 className="text-2xl font-bold text-gray-800 dark:text-white/90">
               {isModerator ? "Moderation Remuneration Bill Form" : "Examination Remuneration Bill Form"}
             </h1>
@@ -1412,15 +1580,19 @@ export default function StaffBillingClaim() {
                               className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2.5 rounded-md border border-gray-200 bg-gray-50/50 dark:border-gray-700/60 dark:bg-gray-800/40"
                             >
                               <div className="flex-1 min-w-[140px]">
-                                <label className="block text-[10px] font-semibold text-gray-500">
-                                  Subject Name #{index + 1}:
+                                <label className="block text-[10px] font-semibold text-gray-700 dark:text-gray-300">
+                                  Subject Name #{index + 1} <span className="text-red-500 font-bold">*</span>:
                                 </label>
                                 <input
                                   type="text"
                                   value={item.subject}
                                   onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
-                                  placeholder="e.g. Pharmaceutics-I"
-                                  className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                                  placeholder="e.g. Pharmaceutics-I (Required) *"
+                                  className={`mt-0.5 w-full rounded border px-2.5 py-1 text-xs font-medium dark:bg-gray-800 dark:text-white transition-colors ${
+                                    !item.subject.trim() && ((item.count || 0) > 0 || paperItems.length > 1)
+                                      ? "border-red-400 bg-red-50/40 text-red-900 placeholder:text-red-400 dark:border-red-500 dark:bg-red-950/30"
+                                      : "border-gray-300 bg-white dark:border-gray-600"
+                                  }`}
                                 />
                               </div>
 
@@ -1641,8 +1813,12 @@ export default function StaffBillingClaim() {
                                     type="text"
                                     value={item.subject}
                                     onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
-                                    placeholder="Subject Name (e.g. Pharmaceutics-III)"
-                                    className="flex-1 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-semibold dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                                    placeholder="Subject Name (Required) *"
+                                    className={`flex-1 rounded border px-2.5 py-1 text-xs font-semibold dark:bg-gray-800 dark:text-white transition-colors ${
+                                      !item.subject.trim() && (rowTotal > 0 || paperItems.length > 1)
+                                        ? "border-red-400 bg-red-50/40 text-red-900 placeholder:text-red-400 dark:border-red-500 dark:bg-red-950/30"
+                                        : "border-gray-300 bg-white dark:border-gray-600"
+                                    }`}
                                   />
                                   <select
                                     value={item.semester || "Sem-3"}
@@ -2050,4 +2226,3 @@ export default function StaffBillingClaim() {
     </>
   );
 }
-

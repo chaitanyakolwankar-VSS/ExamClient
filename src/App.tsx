@@ -30,6 +30,9 @@ const AssignSeatNo = lazy(
 const AtktRevalExam = lazy(
   () => import("./pages/Staff/ConductExam/AtktRevalExam.tsx"),
 );
+const StaffBillingClaim = lazy(
+  () => import("./pages/StaffSite/StaffBillingClaim.tsx"),
+);
 const PlatformColleges = lazy(() => import("./pages/Platform/Colleges"));
 const PlatformNewCollege = lazy(() => import("./pages/Platform/NewCollege"));
 const PlatformCollegeDetail = lazy(
@@ -240,6 +243,9 @@ export default function App() {
             {/* AUTHENTICATION (Shared) */}
             <Route path="/signin" element={<SignIn />} />
             <Route path="/reset-password" element={<ForgotPassword />} />
+
+            {/* PUBLIC CLAIM PORTAL (emailed link with token + OTP) */}
+              <Route path="/billing-claim" element={<StaffBillingClaim />} />
 
             {/* DEFAULT REDIRECT */}
             <Route

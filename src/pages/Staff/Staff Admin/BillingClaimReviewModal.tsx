@@ -1,4 +1,5 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { createPortal } from "react-dom";
 import Swal from "sweetalert2";
 import {
   AlertTriangle,
@@ -11,6 +12,7 @@ import {
   FileCheck,
   FileEdit,
   Lock,
+  Mail,
   Plus,
   Save,
   Send,
@@ -30,6 +32,7 @@ interface Props {
   onSaveCorrections: (updated: StaffClaimResponse) => void;
   onApprove: (claim: StaffClaimResponse) => void;
   onPreviewPdf: (claim: StaffClaimResponse) => void;
+  onResendLink?: (claim: StaffClaimResponse) => void;
   onClose: () => void;
 }
 
@@ -38,6 +41,7 @@ export default function BillingClaimReviewModal({
   onSaveCorrections,
   onApprove,
   onPreviewPdf,
+  onResendLink,
   onClose,
 }: Props) {
   const isExternal = claim.roleType === "external" || (claim as any).isExternal === true;
@@ -410,8 +414,6 @@ export default function BillingClaimReviewModal({
       travelRate: isExternal ? Number(travelRate) || 200 : 0,
       capDays: Number(capDays) || 0,
       capRate: Number(capRate) || 175,
-      leaveDays: 0,
-      leaveDatesAndReason: "",
       attendedSeniorSupDays: Number(attendedSeniorSupDays) || 0,
       seniorSupRate: Number(seniorSupRate) || 250,
       attendedJuniorSupDays: Number(attendedJuniorSupDays) || 0,
@@ -450,54 +452,99 @@ export default function BillingClaimReviewModal({
     };
   };
 
+  const validateSubjectNames = (): boolean => {
+    for (let i = 0; i < paperItems.length; i++) {
+      const it = paperItems[i];
+      const hasDuties =
+        (Number(it.theoryCount ?? it.count) || 0) > 0 ||
+        (Number(it.twCount) || 0) > 0 ||
+        (Number(it.practicalCount ?? it.owpCount) || 0) > 0 ||
+        (Number(it.oralCount) || 0) > 0 ||
+        (Number(it.projectOralCount) || 0) > 0 ||
+        (Number(it.meCount) || 0) > 0 ||
+        (Number(it.ttCount) || 0) > 0 ||
+        (Number(it.count) || 0) > 0;
+
+      if ((hasDuties || paperItems.length > 1) && !it.subject.trim()) {
+        Swal.fire({
+          icon: "warning",
+          title: "Subject Name Mandatory",
+          text: `Please enter the Subject Name for Subject #${i + 1} (${it.semester || "Sem-3"}) before saving.`,
+          confirmButtonColor: "#4f46e5",
+        });
+        return false;
+      }
+    }
+    return true;
+  };
+
   const handleSave = () => {
+    if (!validateSubjectNames()) return;
     const updated = getCurrentClaimPayload();
     onSaveCorrections(updated);
     Swal.fire({
-      toast: true,
-      position: "top-end",
       icon: "success",
-      title: `Saved corrections for ${claim.staffName}!`,
+      title: "Corrections Saved",
+      text: `Saved corrections for ${claim.staffName}`,
       showConfirmButton: false,
       timer: 1800,
     });
   };
 
-  const handleApproveClick = async () => {
-    const isAlreadyApproved = claim.status === "APPROVED";
-    const res = await Swal.fire({
-      title: isAlreadyApproved ? "Re-Approve Claim?" : "Approve & Lock Claim?",
-      html: `
-        <div style="font-size: 13px; text-align: left; line-height: 1.5;">
-          <p>Are you sure you want to approve remuneration claim for <b>${claim.staffName}</b>?</p>
-          <ul style="margin: 8px 0; padding-left: 20px;">
-            <li>Approved Grand Total: <b>₹ ${calculatedTotal.toLocaleString()}</b></li>
-            <li>Bank A/C: <b>${bankAccNo || "Not specified"}</b></li>
-          </ul>
-          <p style="color: #059669; font-weight: bold;">
-            ✓ The staff member's email link will be locked and permanently closed.
-          </p>
-          <p style="color: #2563eb; font-weight: bold;">
-            ✓ An approval notification email with PDF download link will be dispatched to ${claim.email || "staff"}.
-          </p>
-        </div>
-      `,
-      icon: "question",
-      showCancelButton: true,
-      confirmButtonText: "Yes, Approve & Send Mail",
-      confirmButtonColor: "#059669",
-      cancelButtonText: "Cancel",
-    });
-
-    if (res.isConfirmed) {
-      const updated = getCurrentClaimPayload();
-      onApprove(updated);
-    }
+  const handleApproveClick = () => {
+    if (!validateSubjectNames()) return;
+    const updated = getCurrentClaimPayload();
+    onApprove(updated);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:p-6 pt-3 sm:pt-6">
-      <div className="relative flex max-h-[95vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl dark:bg-gray-900">
+  useEffect(() => {
+    const origOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = origOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [onClose]);
+
+  return createPortal(
+    <div
+      className="swal-modal-overlay transition-opacity duration-200"
+      style={{
+        position: "fixed",
+        inset: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        width: "100vw",
+        height: "100vh",
+        zIndex: 999999,
+        backgroundColor: "rgba(15, 23, 42, 0.75)",
+        backdropFilter: "blur(4px)",
+        WebkitBackdropFilter: "blur(4px)",
+        overflowY: "auto",
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        padding: "1rem",
+        boxSizing: "border-box",
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="relative z-10 my-4 sm:my-8 flex max-h-[92vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
           <div className="flex items-center gap-3">
@@ -512,7 +559,7 @@ export default function BillingClaimReviewModal({
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-gray-800 dark:text-white/90">
                   {isApproved
-                    ? "Approved Remuneration Bill (Edit & Re-sanction)"
+                    ? "Official Remuneration Bill (Approved & Locked)"
                     : isSubmitted
                       ? "Review & Approve Staff Claim Data"
                       : "Fill Remuneration Claim Form (Admin Manual Entry)"}
@@ -526,12 +573,14 @@ export default function BillingClaimReviewModal({
                     }`}
                 >
                   {isApproved
-                    ? `✓ Approved (Bill No: ${claim.savedBillNo || "Generated"})`
+                    ? `✓ Approved & Locked (Bill No: ${claim.savedBillNo || "Generated"})`
                     : isSubmitted
                       ? "Response Submitted (Needs Review)"
                       : claim.status === "LINK_SENT"
                         ? "Link Sent (Can Fill Manually)"
-                        : "Manual Entry (Not Sent)"}
+                        : claim.status === "STOPPED"
+                          ? "Link Stopped (Can Resend or Fill Manually)"
+                          : "Manual Entry (Not Sent)"}
                 </span>
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -598,10 +647,14 @@ export default function BillingClaimReviewModal({
                 : "border-blue-200 bg-blue-50/80 text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/20 dark:text-blue-300"
             }`}>
             <div className="flex items-center gap-2 font-semibold">
-              <Sparkles className="size-4" />
+              {isApproved ? (
+                <Lock className="size-4 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Sparkles className="size-4" />
+              )}
               <span>
                 {isApproved
-                  ? "Approved Remuneration Bill"
+                  ? "Approved & Finalized Remuneration Bill"
                   : isSubmitted
                     ? "Admin Verification & Correction Interface"
                     : "Admin Manual Claim Entry Form"}
@@ -609,7 +662,7 @@ export default function BillingClaimReviewModal({
             </div>
             <p className="mt-1 text-[11px] leading-relaxed">
               {isApproved
-                ? `This claim has already been approved (Bill No: ${claim.savedBillNo || "Generated"}). You can make any duty corrections or rate adjustments below and re-approve.`
+                ? `This remuneration claim has been officially approved and locked (Bill No: ${claim.savedBillNo || "Generated"}). All rates, examination duties, and bank account particulars are finalized and cannot be updated.`
                 : isSubmitted
                   ? "The faculty member submitted their remuneration claim. If any of the data is incorrect or needs adjustment, you can edit it directly below. Approving will generate the official bill PDF."
                   : "Enter the duty attendances, evaluated subject breakdown, allowances, and bank account details directly on behalf of the faculty. You can save the claim as submitted or immediately approve it."}
@@ -655,11 +708,12 @@ export default function BillingClaimReviewModal({
                         <input
                           type="number"
                           min="0"
+                          disabled={isApproved}
                           value={travelDays}
                           onChange={(e) =>
                             setTravelDays(Math.max(0, parseInt(e.target.value) || 0))
                           }
-                          className="mt-0.5 w-full rounded border border-sky-300 px-2 py-1 text-xs font-bold text-sky-900 dark:border-sky-700 dark:bg-gray-800 dark:text-sky-300"
+                          className="mt-0.5 w-full rounded border border-sky-300 px-2 py-1 text-xs font-bold text-sky-900 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-sky-700 dark:bg-gray-800 dark:text-sky-300 dark:disabled:bg-gray-800/80"
                         />
                       </div>
                       <div>
@@ -667,11 +721,12 @@ export default function BillingClaimReviewModal({
                         <input
                           type="number"
                           min="0"
+                          disabled={isApproved}
                           value={travelRate}
                           onChange={(e) =>
                             setTravelRate(Math.max(0, parseInt(e.target.value) || 0))
                           }
-                          className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                          className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                         />
                       </div>
                     </div>
@@ -695,11 +750,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={capDays}
                         onChange={(e) =>
                           setCapDays(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-purple-300 px-2 py-1 text-xs font-bold text-purple-900 dark:border-purple-700 dark:bg-gray-800 dark:text-purple-300"
+                        className="mt-0.5 w-full rounded border border-purple-300 px-2 py-1 text-xs font-bold text-purple-900 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-purple-700 dark:bg-gray-800 dark:text-purple-300 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                     <div>
@@ -707,11 +763,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={capRate}
                         onChange={(e) =>
                           setCapRate(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                   </div>
@@ -731,11 +788,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={attendedSeniorSupDays}
                         onChange={(e) =>
                           setAttendedSeniorSupDays(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold dark:border-gray-700 dark:bg-gray-800"
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                     <div>
@@ -743,11 +801,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={seniorSupRate}
                         onChange={(e) =>
                           setSeniorSupRate(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                   </div>
@@ -770,11 +829,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={attendedJuniorSupDays}
                         onChange={(e) =>
                           setAttendedJuniorSupDays(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold dark:border-gray-700 dark:bg-gray-800"
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs font-bold disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                     <div>
@@ -782,11 +842,12 @@ export default function BillingClaimReviewModal({
                       <input
                         type="number"
                         min="0"
+                        disabled={isApproved}
                         value={juniorSupRate}
                         onChange={(e) =>
                           setJuniorSupRate(Math.max(0, parseInt(e.target.value) || 0))
                         }
-                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                        className="mt-0.5 w-full rounded border border-gray-300 px-2 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                       />
                     </div>
                   </div>
@@ -813,14 +874,16 @@ export default function BillingClaimReviewModal({
                 <span className="text-xs font-bold text-gray-800 dark:text-gray-200">
                   {isModerator ? "Moderated Subjects (Add / Edit rows):" : "Evaluated Theory Subjects:"}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleAddPaperItem}
-                  className="inline-flex items-center gap-1 rounded bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 transition"
-                >
-                  <Plus className="size-3" />
-                  <span>Add Subject</span>
-                </button>
+                {!isApproved && (
+                  <button
+                    type="button"
+                    onClick={handleAddPaperItem}
+                    className="inline-flex items-center gap-1 rounded bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 transition"
+                  >
+                    <Plus className="size-3" />
+                    <span>Add Subject</span>
+                  </button>
+                )}
               </div>
 
               <div className="space-y-2.5">
@@ -833,15 +896,20 @@ export default function BillingClaimReviewModal({
                         className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-md border border-gray-200 bg-gray-50/50 dark:border-gray-700/60 dark:bg-gray-800/40"
                       >
                         <div className="flex-1 min-w-[140px]">
-                          <label className="block text-[10px] font-semibold text-gray-500">
-                            Subject #{index + 1}:
+                          <label className="block text-[10px] font-semibold text-gray-700 dark:text-gray-300">
+                            Subject #{index + 1} <span className="text-red-500 font-bold">*</span>:
                           </label>
                           <input
                             type="text"
+                            disabled={isApproved}
                             value={item.subject}
                             onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
-                            placeholder="e.g. Pharmaceutics-I"
-                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            placeholder="e.g. Pharmaceutics-I (Required) *"
+                            className={`mt-0.5 w-full rounded border px-2 py-1 text-xs font-medium disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80 transition-colors ${
+                              !item.subject.trim() && ((item.count || 0) > 0 || paperItems.length > 1)
+                                ? "border-red-400 bg-red-50/40 text-red-900 placeholder:text-red-400 dark:border-red-500 dark:bg-red-950/30"
+                                : "border-gray-300 bg-white dark:border-gray-600"
+                            }`}
                           />
                         </div>
 
@@ -850,9 +918,10 @@ export default function BillingClaimReviewModal({
                             Semester:
                           </label>
                           <select
+                            disabled={isApproved}
                             value={item.semester || "Sem-3"}
                             onChange={(e) => handleUpdatePaperItem(index, { semester: e.target.value })}
-                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-1.5 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-1.5 py-1 text-xs font-medium disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80"
                           >
                             <option value="Sem-1">Sem-1</option>
                             <option value="Sem-2">Sem-2</option>
@@ -872,6 +941,7 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={item.count || ""}
                             onChange={(e) =>
                               handleUpdatePaperItem(index, {
@@ -879,7 +949,7 @@ export default function BillingClaimReviewModal({
                               })
                             }
                             placeholder="0"
-                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-bold text-gray-900 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-bold text-gray-900 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80"
                           />
                         </div>
 
@@ -890,13 +960,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={item.rate || itemRate}
                             onChange={(e) =>
                               handleUpdatePaperItem(index, {
                                 rate: Math.max(0, parseInt(e.target.value) || 0),
                               })
                             }
-                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80"
                           />
                         </div>
 
@@ -907,17 +978,19 @@ export default function BillingClaimReviewModal({
                           </span>
                         </div>
 
-                        <div className="self-center pt-1 sm:pt-3">
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePaperItem(index)}
-                            title="Remove subject"
-                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
-                            disabled={paperItems.length <= 1 && !item.subject && !item.count}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        </div>
+                        {!isApproved && (
+                          <div className="self-center pt-1 sm:pt-3">
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePaperItem(index)}
+                              title="Remove subject"
+                              className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
+                              disabled={paperItems.length <= 1 && !item.subject && !item.count}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -953,15 +1026,21 @@ export default function BillingClaimReviewModal({
                           </span>
                           <input
                             type="text"
+                            disabled={isApproved}
                             value={item.subject}
                             onChange={(e) => handleUpdatePaperItem(index, { subject: e.target.value })}
-                            placeholder="Subject Name (e.g. Pharmaceutics-III)"
-                            className="flex-1 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-semibold dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            placeholder="Subject Name (Required) *"
+                            className={`flex-1 rounded border px-2.5 py-1 text-xs font-semibold disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80 transition-colors ${
+                              !item.subject.trim() && (rowTotal > 0 || paperItems.length > 1)
+                                ? "border-red-400 bg-red-50/40 text-red-900 placeholder:text-red-400 dark:border-red-500 dark:bg-red-950/30"
+                                : "border-gray-300 bg-white dark:border-gray-600"
+                            }`}
                           />
                           <select
+                            disabled={isApproved}
                             value={item.semester || "Sem-3"}
                             onChange={(e) => handleUpdatePaperItem(index, { semester: e.target.value })}
-                            className="w-24 rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                            className="w-24 rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800/80"
                           >
                             <option value="Sem-1">Sem-1</option>
                             <option value="Sem-2">Sem-2</option>
@@ -981,15 +1060,17 @@ export default function BillingClaimReviewModal({
                               ₹ {rowTotal.toLocaleString()}
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemovePaperItem(index)}
-                            title="Remove this subject"
-                            className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
-                            disabled={paperItems.length <= 1 && !item.subject && !thCount && !tCount && !prCount && !orCount && !projOrCount && !mCount}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          {!isApproved && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePaperItem(index)}
+                              title="Remove this subject"
+                              className="p-1 text-red-500 hover:text-red-700 hover:bg-red-50 rounded dark:hover:bg-red-950/40 transition"
+                              disabled={paperItems.length <= 1 && !item.subject && !thCount && !tCount && !prCount && !orCount && !projOrCount && !mCount}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1004,13 +1085,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={thCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { theoryCount: val, count: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1023,13 +1105,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={tCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { twCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1042,13 +1125,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={prCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { practicalCount: val, owpCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1061,13 +1145,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={orCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { oralCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1080,13 +1165,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={projOrCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { projectOralCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1099,13 +1185,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={mCount || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { meCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
 
@@ -1118,13 +1205,14 @@ export default function BillingClaimReviewModal({
                           <input
                             type="number"
                             min="0"
+                            disabled={isApproved}
                             value={ttC || ""}
                             onChange={(e) => {
                               const val = Math.max(0, parseInt(e.target.value) || 0);
                               handleUpdatePaperItem(index, { ttCount: val });
                             }}
                             placeholder="0"
-                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-900 dark:text-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-bold text-gray-900 shadow-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:disabled:bg-gray-800/80 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           />
                         </div>
                       </div>
@@ -1164,9 +1252,10 @@ export default function BillingClaimReviewModal({
                 <input
                   type="number"
                   min="0"
+                  disabled={isApproved}
                   value={otherAmount}
                   onChange={(e) => setOtherAmount(Math.max(0, parseInt(e.target.value) || 0))}
-                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -1175,10 +1264,11 @@ export default function BillingClaimReviewModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isApproved}
                   value={otherDescription}
                   onChange={(e) => setOtherDescription(e.target.value)}
                   placeholder="Sanctioned conveyance, refreshments, etc."
-                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                 />
               </div>
             </div>
@@ -1198,10 +1288,11 @@ export default function BillingClaimReviewModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isApproved}
                   value={bankAccNo}
                   onChange={(e) => setBankAccNo(e.target.value)}
                   placeholder="Account Number"
-                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono font-semibold dark:border-gray-700 dark:bg-gray-800"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono font-semibold disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                 />
               </div>
               <div>
@@ -1210,10 +1301,11 @@ export default function BillingClaimReviewModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isApproved}
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   placeholder="Bank Name"
-                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs dark:border-gray-700 dark:bg-gray-800"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                 />
               </div>
               <div>
@@ -1222,10 +1314,11 @@ export default function BillingClaimReviewModal({
                 </label>
                 <input
                   type="text"
+                  disabled={isApproved}
                   value={ifscCode}
                   onChange={(e) => setIfscCode(e.target.value)}
                   placeholder="IFSC Code"
-                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono dark:border-gray-700 dark:bg-gray-800"
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs font-mono disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
                 />
               </div>
             </div>
@@ -1238,10 +1331,11 @@ export default function BillingClaimReviewModal({
             </label>
             <input
               type="text"
+              disabled={isApproved}
               value={adminRemarks}
               onChange={(e) => setAdminRemarks(e.target.value)}
               placeholder="e.g. Verified with Exam Attendance Register. Duties approved."
-              className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500 dark:border-gray-700 dark:bg-gray-800"
+              className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-500 disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-800 dark:disabled:bg-gray-800/80"
             />
           </div>
 
@@ -1257,25 +1351,57 @@ export default function BillingClaimReviewModal({
               <div className="text-[11px] italic text-indigo-600 dark:text-indigo-400">{words}</div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSave}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300"
-              >
-                <Save className="size-3.5" />
-                <span>{isManualEntry ? "Save Claim as Submitted" : "Save Changes"}</span>
-              </button>
+            {isApproved ? (
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-100/80 px-3.5 py-2 text-xs font-bold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <Lock className="size-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Approved & Locked (Bill: {claim.savedBillNo || "Generated"})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onPreviewPdf(claim);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700 cursor-pointer"
+                >
+                  <Eye className="size-4" />
+                  <span>View Official Bill</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {onResendLink && (
+                  <button
+                    type="button"
+                    onClick={() => onResendLink(claim)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 cursor-pointer"
+                    title={`Resend claim link email to ${claim.staffName} (${claim.email || "No email"})`}
+                  >
+                    <Mail className="size-3.5" />
+                    <span>Resend Claim Link</span>
+                  </button>
+                )}
 
-              <button
-                type="button"
-                onClick={handleApproveClick}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700"
-              >
-                <CheckCircle2 className="size-4" />
-                <span>{isApproved ? "Re-Approve & Save Bill" : "Approve & Generate Bill"}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300"
+                >
+                  <Save className="size-3.5" />
+                  <span>{isManualEntry ? "Save Claim as Submitted" : "Save Changes"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleApproveClick}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700"
+                >
+                  <CheckCircle2 className="size-4" />
+                  <span>Approve & Generate Bill</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1292,7 +1418,8 @@ export default function BillingClaimReviewModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
