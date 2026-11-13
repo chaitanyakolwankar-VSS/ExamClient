@@ -53,11 +53,10 @@ const pillClass = (c: Cell) => {
 
 const NAME_COL = "w-60 min-w-60 max-w-60";
 const DUTIES_COL = "w-14 min-w-14";
-// The day columns share the card's width: never narrower than DAY_MIN (the grid scrolls sideways instead), never wider than DAY_MAX.
+// The day columns share the whole width of the card, never narrower than DAY_MIN (the grid scrolls sideways instead).
 const NAME_REM = 15;
 const DUTIES_REM = 3.5;
 const DAY_MIN_REM = 3.75;
-const DAY_MAX_REM = 8;
 
 interface RowProps {
   person: Staff;
@@ -276,7 +275,6 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
           style={{
             width: "100%",
             minWidth: `${NAME_REM + DUTIES_REM + days.length * DAY_MIN_REM}rem`,
-            maxWidth: `${NAME_REM + DUTIES_REM + days.length * DAY_MAX_REM}rem`,
           }}
           aria-label="Duty chart"
         >
