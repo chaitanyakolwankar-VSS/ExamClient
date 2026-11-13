@@ -201,7 +201,23 @@ export function MiniChoice<T extends string>({ value, options, onChange, label }
 }
 
 /** Table classes shared by the staff tables, so both screens look alike. */
-export const tableHead = "sticky top-0 z-10 border-b border-gray-200 bg-gray-50 px-4 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400";
+/** A button for an add-on (Fill automatically, Duty sheet): brand-tinted, so it is easy to find next to the usual outlined buttons. */
+export function FeatureButton({ icon, children, onClick, disabled, title }: { icon: React.ReactNode; children: React.ReactNode; onClick: () => void; disabled?: boolean; title?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className="inline-flex items-center gap-2 rounded-lg bg-brand-50 px-4 py-3 text-sm font-medium text-brand-700 ring-1 ring-brand-200 transition ring-inset hover:bg-brand-100 focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 dark:bg-brand-500/15 dark:text-brand-300 dark:ring-brand-500/30 dark:hover:bg-brand-500/25"
+    >
+      <span className="flex items-center">{icon}</span>
+      {children}
+    </button>
+  );
+}
+
+export const tableHead ="sticky top-0 z-10 border-b border-gray-200 bg-gray-50 px-4 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400";
 export const tableCell = "border-b border-gray-100 px-4 py-2 align-middle dark:border-gray-800";
 export const rowSelectClass =
   "h-9 w-full min-w-40 rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-800 focus:border-brand-300 focus:ring-3 focus:ring-brand-500/20 focus:outline-hidden disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 dark:disabled:bg-white/[0.02]";

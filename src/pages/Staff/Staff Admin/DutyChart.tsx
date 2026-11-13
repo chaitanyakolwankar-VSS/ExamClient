@@ -543,6 +543,7 @@ export default function DutyChart() {
                   target={{ dutyChartId: detail.chart.id }}
                   title={detail.chart.name}
                   kind="supervision"
+                  days={detail.days.map((d) => d.date)}
                   rows={letterRows}
                   dirty={dirty}
                   loadedKey={detail}

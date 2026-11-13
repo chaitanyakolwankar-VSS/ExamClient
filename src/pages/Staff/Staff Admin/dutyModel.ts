@@ -68,6 +68,27 @@ export function rolePrefix(role: string | null): string {
   return (role && ROLE_CODES.find(([name]) => name.test(role))?.[1]) || "";
 }
 
+/** What Fill automatically remembers while the page is open: the numbers, the people picked per role and the options. */
+export interface AutoFillSettings {
+  /** Role -> number per session, as typed. */
+  counts: Record<string, string>;
+  /** Role -> the people picked for it. */
+  people: Record<string, string[]>;
+  /** The most duties per person, as typed ("" = no limit). */
+  max: string;
+  oneADay: boolean;
+  keep: boolean;
+}
+
+/** A Chief Conductor and a Senior Supervisor to start with; the rest is typed. */
+export const defaultAutoFill = (roles: string[]): AutoFillSettings => ({
+  counts: Object.fromEntries(roles.map((r) => [r, /chief|senior/i.test(r) ? "1" : "0"])),
+  people: {},
+  max: "",
+  oneADay: true,
+  keep: true,
+});
+
 /** The morning of the first day, as the By date view's choice ("2026-05-11|M"). */
 export const firstSlot = (days: DutyDay[]): string => (days.length > 0 ? `${days[0].date}|M` : "");
 

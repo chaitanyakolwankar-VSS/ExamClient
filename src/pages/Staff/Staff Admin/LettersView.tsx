@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Ban, FileText, Mail, Printer } from "lucide-react";
+import { Ban, ClipboardList, FileText, Mail, Printer } from "lucide-react";
 import Swal from "sweetalert2";
 import Button from "../../../components/ui/button/Button";
 import { DutyChartService, StaffLetterService } from "../../../services/StaffLetterService";
 import type { LetterEmailPreview, LetterEmailStatus, LetterKind, LetterTarget } from "../../../services/StaffLetterService";
-import { LetterNotice, LetterSearch, LetterSummary, tableCell, tableHead } from "./LetterPageParts";
+import DutySheetModal from "./DutySheetModal";
+import { FeatureButton, LetterNotice, LetterSearch, LetterSummary, tableCell, tableHead } from "./LetterPageParts";
 import { dayLabel } from "./dutyModel";
 import { apiReason, countWord, emailProgress, escapeText, hasActiveLink, isQueued, needsNewLink, openPdf } from "./letterHelpers";
 import type { EmailTone } from "./letterHelpers";
@@ -46,6 +47,8 @@ interface Props {
   emptyText: string;
   /** Inside a step card: no border or corners of its own, only a line above. */
   embedded?: boolean;
+  /** A duty chart's days (yyyy-MM-dd): shows the Duty sheet button, for every day or one day. */
+  days?: string[];
 }
 
 /** The dot and the text colour of each step of the emailed link. */
@@ -117,7 +120,7 @@ function RowAction({
 }
 
 /** The saved letters of an exam, one row each: open the PDF, see who has been emailed, print them all or email them. */
-export default function LettersView({ target, kind, rows, dirty, loadedKey, emptyText, embedded }: Props) {
+export default function LettersView({ target, kind, rows, dirty, loadedKey, emptyText, embedded, days }: Props) {
   const { examId, dutyChartId } = target;
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<Map<string, LetterEmailStatus>>(new Map());
@@ -172,6 +175,9 @@ export default function LettersView({ target, kind, rows, dirty, loadedKey, empt
     await openPdf("Print all letters", () => (dutyChartId ? DutyChartService.pdf(dutyChartId) : StaffLetterService.pdfAll(examId ?? "", kind)));
     setPrinting(false);
   };
+
+  // The sign-in sheet for the control room: every day of the exam period, or the day chosen.
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   // People of these letters whose emailed link still works.
   const activeIds = useMemo(() => rows.map((r) => r.staffId).filter((id) => hasActiveLink(status.get(id))), [rows, status]);
@@ -284,6 +290,11 @@ export default function LettersView({ target, kind, rows, dirty, loadedKey, empt
           <Button size="sm" variant="outline" onClick={printAll} disabled={none || dirty || printing} startIcon={<Printer className="size-4" />} title="One PDF with every letter, to print">
             {printing ? "Preparing…" : "Print all"}
           </Button>
+          {dutyChartId && days && (
+            <FeatureButton onClick={() => setSheetOpen(true)} disabled={none || dirty} icon={<ClipboardList className="size-4" />} title="The daily duty sheet: who is on duty each session, to print and sign">
+              Duty sheet
+            </FeatureButton>
+          )}
           <Button
             size="sm"
             onClick={emailNotSent}
@@ -297,6 +308,7 @@ export default function LettersView({ target, kind, rows, dirty, loadedKey, empt
       </div>
 
       <LetterNotice message={notice} onDismiss={() => setNotice("")} />
+      {sheetOpen && dutyChartId && days && <DutySheetModal chartId={dutyChartId} days={days} rows={rows} onClose={() => setSheetOpen(false)} />}
 
       {none ? (
         <p className="px-4 py-6 text-center text-sm text-gray-500 dark:text-gray-400">{emptyText}</p>
