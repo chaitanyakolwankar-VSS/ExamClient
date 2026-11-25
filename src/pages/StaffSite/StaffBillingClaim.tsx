@@ -42,6 +42,8 @@ export default function StaffBillingClaim() {
   const [claim, setClaim] = useState<StaffClaimResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [claimLoadError, setClaimLoadError] = useState<string | null>(null);
+  const [isLinkExpired, setIsLinkExpired] = useState(false);
+  const [expiredMessage, setExpiredMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [collegeBanner, setCollegeBanner] = useState<string | null>(null);
@@ -123,7 +125,6 @@ export default function StaffBillingClaim() {
   const [bankName, setBankName] = useState("");
   const [ifscCode, setIfscCode] = useState("");
   const [remarks, setRemarks] = useState("");
-  const [isUnlockedForEdit, setIsUnlockedForEdit] = useState(false);
 
   // Extract token from URL hash or query
   useEffect(() => {
@@ -161,9 +162,23 @@ export default function StaffBillingClaim() {
       if (activeClaim) {
         setClaimLoadError(null);
         // Look up assigned Price Set or Default Price Set
-        const pSet = activeClaim.priceSetId
-          ? sets.find((s) => s.id === activeClaim.priceSetId)
-          : sets.find((s) => s.isDefault) || sets[0] || BillingService.getDefaultPriceSet();
+        const idLower = activeClaim.priceSetId ? String(activeClaim.priceSetId).trim().toLowerCase() : "";
+        const sr = activeClaim.seniorSupRate || 0;
+        const jr = activeClaim.juniorSupRate || 0;
+        const pSet =
+          sets.find(
+            (s) =>
+              s.id?.toLowerCase() === idLower ||
+              (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+              (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+              (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+          ) ||
+          ((sr > 0 || jr > 0)
+            ? sets.find((s) => (sr === 0 || s.seniorSupRate === sr) && (jr === 0 || s.juniorSupRate === jr))
+            : undefined) ||
+          sets.find((s) => s.isDefault) ||
+          sets[0] ||
+          BillingService.getDefaultPriceSet();
 
         if (pSet) {
           activeClaim.seniorSupRate = pSet.seniorSupRate;
@@ -259,6 +274,23 @@ export default function StaffBillingClaim() {
         setBankName(activeClaim.bankName || "");
         setIfscCode(activeClaim.ifscCode || "");
         setRemarks(activeClaim.remarks || "");
+      } else if (pInfo.Status === "EXPIRED") {
+        setIsLinkExpired(true);
+        const expMsg = pInfo.Message || "For security and privacy reasons, this examination remuneration link has expired.";
+        setExpiredMessage(expMsg);
+        setClaimLoadError(expMsg);
+        setClaim({
+          id: "",
+          token: token,
+          staffName: pInfo.StaffName || "Faculty Member",
+          roleType: pInfo.RoleType || "supervisor",
+          sessionName: pInfo.SessionName || "Supervision Letter Session",
+          email: pInfo.MaskedEmail || "",
+          status: "EXPIRED",
+          grandTotal: 0,
+          amountInWords: "",
+          collegeName: "",
+        } as any);
       } else if (pInfo.Status === "STOPPED") {
         setClaimLoadError(
           pInfo.Message || "This remuneration claim link has been stopped by the exam administrator. Please request a new link from the Exam Section."
@@ -389,15 +421,30 @@ export default function StaffBillingClaim() {
     }
   };
 
-  // Active Price Set (loaded by claim.priceSetId or active default set)
+  // Active Price Set (loaded by claim.priceSetId or rates or active default set)
   const activePriceSet = useMemo(() => {
     const sets = BillingService.getPriceSets();
     if (claim?.priceSetId) {
-      const match = sets.find((s) => s.id === claim.priceSetId);
+      const idLower = String(claim.priceSetId).trim().toLowerCase();
+      const match = sets.find(
+        (s) =>
+          s.id?.toLowerCase() === idLower ||
+          (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+          (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      );
+      if (match) return match;
+    }
+    const sr = claim?.seniorSupRate || 0;
+    const jr = claim?.juniorSupRate || 0;
+    if (sr > 0 || jr > 0) {
+      const match = sets.find(
+        (s) => (sr === 0 || s.seniorSupRate === sr) && (jr === 0 || s.juniorSupRate === jr)
+      );
       if (match) return match;
     }
     return BillingService.getDefaultPriceSet();
-  }, [claim?.priceSetId]);
+  }, [claim?.priceSetId, claim?.seniorSupRate, claim?.juniorSupRate]);
 
   // Active section rates based on active price set
   const activeRates = useMemo(() => {
@@ -686,6 +733,13 @@ export default function StaffBillingClaim() {
       const primarySem = validPaperItems[0]?.semester || "Sem-3";
 
       const updated = await BillingService.submitClaimToApi(token, {
+        priceSetId: activePriceSet.id || claim?.priceSetId,
+        priceSetName: activePriceSet.name || claim?.priceSetName,
+        seniorSupRate: claim?.seniorSupRate || activePriceSet.seniorSupRate,
+        juniorSupRate: claim?.juniorSupRate || activePriceSet.juniorSupRate,
+        travelRate: isExternal ? (claim?.travelRate || activePriceSet.travelAllowanceRate) : 0,
+        capRate: isModerator ? (claim?.capRate || activePriceSet.capAllowanceRate) : 0,
+        showPricingToStaff: activePriceSet.showPricingToStaff,
         attendedSeniorSupDays: isModerator ? 0 : Number(attendedSeniorSupDays) || 0,
         attendedJuniorSupDays: isModerator ? 0 : Number(attendedJuniorSupDays) || 0,
         travelDays: isExternal ? Number(travelDays) || 0 : 0,
@@ -711,7 +765,6 @@ export default function StaffBillingClaim() {
       });
 
       setClaim(updated);
-      setIsUnlockedForEdit(false);
 
       Swal.fire({
         icon: "success",
@@ -792,11 +845,35 @@ export default function StaffBillingClaim() {
     );
   }
 
+  if (isLinkExpired || (claim && claim.status === "EXPIRED")) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gray-50 p-4 dark:bg-gray-950">
+        <div className="max-w-md rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-xl dark:border-rose-950 dark:bg-gray-900">
+          <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-rose-100 text-rose-600 dark:bg-rose-950 dark:text-rose-400">
+            <Clock className="size-8" />
+          </div>
+          <h1 className="mt-4 text-xl font-bold text-gray-900 dark:text-white">
+            Link Has Expired
+          </h1>
+          <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+            {expiredMessage || claimLoadError || "For security and privacy reasons, this examination remuneration link has expired."}
+          </p>
+          <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50/80 p-3 text-xs text-gray-600 dark:border-gray-800 dark:bg-gray-800/40 dark:text-gray-300">
+            Please contact the College Examination Section to request a fresh secure link or to collect an official physical copy of your approved bill.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isSubmittedState = String(claim.status || "").trim().toUpperCase() === "SUBMITTED";
+  const isApprovedState = String(claim.status || "").trim().toUpperCase() === "APPROVED";
+
   // ==========================================
   // CASE 0: OTP VERIFICATION CHALLENGE
   // ==========================================
-  if (!isVerified && (claim.status !== "SUBMITTED" || isUnlockedForEdit)) {
-    const isApprovedClaim = claim.status === "APPROVED";
+  if (!isVerified && !isSubmittedState) {
+    const isApprovedClaim = isApprovedState;
 
     return (
       <>
@@ -985,8 +1062,7 @@ export default function StaffBillingClaim() {
   // ==========================================
   // CASE 1: APPROVED OR SUBMITTED STATE (LINK CLOSED)
   // ==========================================
-  if (claim.status === "APPROVED" || (claim.status === "SUBMITTED" && !isUnlockedForEdit)) {
-    const isApprovedState = claim.status === "APPROVED";
+  if (isApprovedState || isSubmittedState) {
 
     return (
       <>
@@ -1399,19 +1475,6 @@ export default function StaffBillingClaim() {
                 : `Supervision Letter Session: ${claim.sessionName}`}
             </p>
           </div>
-
-          {claim.status === "SUBMITTED" && (
-            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-300">
-              <div className="flex items-center gap-2 font-bold">
-                <Clock className="size-4 text-amber-600" />
-                <span>Response Already Submitted • Under Admin Review</span>
-              </div>
-              <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
-                You previously submitted your claim. You may make updates below and resubmit before
-                the Admin completes final approval.
-              </p>
-            </div>
-          )}
 
           {/* Form Card */}
           <form
@@ -2146,7 +2209,7 @@ export default function StaffBillingClaim() {
                       type="text"
                       value={bankName}
                       onChange={(e) => setBankName(e.target.value)}
-                      placeholder="e.g. SBI, Virar Branch"
+                      placeholder="e.g. State Bank of India, Main Branch"
                       className="mt-1 w-full rounded border border-gray-300 bg-white px-3 py-1.5 dark:border-gray-700 dark:bg-gray-800"
                     />
                   </div>

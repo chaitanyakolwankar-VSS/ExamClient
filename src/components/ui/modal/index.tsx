@@ -9,6 +9,7 @@ interface ModalProps {
   title?: string;
   showCloseButton?: boolean;
   isFullscreen?: boolean;
+  containerClassName?: string;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -19,6 +20,7 @@ export const Modal: React.FC<ModalProps> = ({
   className,
   showCloseButton = true,
   isFullscreen = false,
+  containerClassName = "items-start pt-20 overflow-y-auto",
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -50,11 +52,11 @@ export const Modal: React.FC<ModalProps> = ({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-99999 flex items-start justify-center overflow-y-auto pt-20"
+      className={`fixed inset-0 z-99999 flex justify-center ${containerClassName}`}
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 999999,
+        zIndex: 99999,
         backgroundColor: "rgba(15, 23, 42, 0.75)",
         backdropFilter: "blur(4px)",
         WebkitBackdropFilter: "blur(4px)",

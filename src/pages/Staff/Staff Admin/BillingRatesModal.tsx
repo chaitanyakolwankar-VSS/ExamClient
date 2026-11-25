@@ -1,5 +1,4 @@
 import { useState, useMemo, useEffect } from "react";
-import { createPortal } from "react-dom";
 import Swal from "sweetalert2";
 import {
   Coins,
@@ -11,12 +10,15 @@ import {
   RotateCcw,
   Save,
   Settings,
-  Star,
   Trash2,
   X,
   Layers,
   HelpCircle,
 } from "lucide-react";
+import { Modal } from "../../../components/ui/modal";
+import Button from "../../../components/ui/button/Button";
+import Switch from "../../../components/form/switch/Switch";
+import Label from "../../../components/form/Label";
 import {
   BillingService,
   DEFAULT_PRICE_SETS,
@@ -28,6 +30,7 @@ import type {
 } from "../../../services/BillingService";
 
 interface Props {
+  collegeId?: string;
   currentRates?: BillingRates;
   selectedCount?: number;
   totalCount?: number;
@@ -39,6 +42,7 @@ interface Props {
 }
 
 export default function BillingRatesModal({
+  collegeId,
   selectedCount = 0,
   totalCount = 0,
   onApplyPriceSet,
@@ -46,7 +50,7 @@ export default function BillingRatesModal({
 }: Props) {
   // All Price Sets from Storage
   const [priceSets, setPriceSets] = useState<BillingPriceSet[]>(() =>
-    BillingService.getPriceSets()
+    BillingService.getPriceSets(collegeId)
   );
 
   // Sync with backend API on mount
@@ -64,7 +68,7 @@ export default function BillingRatesModal({
 
   // Currently active/editing set ID
   const [activeSetId, setActiveSetId] = useState<string>(() => {
-    const list = BillingService.getPriceSets();
+    const list = BillingService.getPriceSets(collegeId);
     const def = list.find((s) => s.isDefault);
     return def ? def.id : list[0]?.id || "standard";
   });
@@ -131,8 +135,8 @@ export default function BillingRatesModal({
         const updated = [...priceSets, newSet];
         setPriceSets(updated);
         setActiveSetId(newId);
-        BillingService.savePriceSetToApi(newSet);
-        BillingService.savePriceSets(updated);
+        BillingService.savePriceSetToApi({ ...newSet, collegeId });
+        BillingService.savePriceSets(updated, collegeId);
 
         Swal.fire({
           toast: true,
@@ -159,8 +163,8 @@ export default function BillingRatesModal({
     const updated = [...priceSets, duplicated];
     setPriceSets(updated);
     setActiveSetId(newId);
-    BillingService.savePriceSetToApi(duplicated);
-    BillingService.savePriceSets(updated);
+    BillingService.savePriceSetToApi({ ...duplicated, collegeId });
+    BillingService.savePriceSets(updated, collegeId);
 
     Swal.fire({
       toast: true,
@@ -194,7 +198,7 @@ export default function BillingRatesModal({
     }).then((res) => {
       if (res.isConfirmed) {
         BillingService.deletePriceSetFromApi(activeSet.id);
-        const updated = BillingService.deletePriceSet(activeSet.id);
+        const updated = BillingService.deletePriceSet(activeSet.id, collegeId);
         setPriceSets(updated);
         const nextSet = updated.find((s) => s.isDefault) || updated[0];
         setActiveSetId(nextSet.id);
@@ -213,13 +217,17 @@ export default function BillingRatesModal({
 
   // Mark as Default
   const handleSetAsDefault = () => {
+    const defaultObj = { ...activeSet, isDefault: true, collegeId };
     const updated = priceSets.map((s) => ({
       ...s,
       isDefault: s.id === activeSet.id,
     }));
     setPriceSets(updated);
-    BillingService.savePriceSetToApi({ ...activeSet, isDefault: true });
-    BillingService.savePriceSets(updated);
+    BillingService.savePriceSetToApi(defaultObj);
+    BillingService.savePriceSets(updated, collegeId);
+
+    // Immediately inform parent Billing component so UI reflects default change without refresh
+    onApplyPriceSet(defaultObj, "all");
 
     Swal.fire({
       toast: true,
@@ -243,9 +251,10 @@ export default function BillingRatesModal({
       cancelButtonText: "Cancel",
     }).then((res) => {
       if (res.isConfirmed) {
-        const defaults = BillingService.resetPriceSets();
+        const defaults = BillingService.resetPriceSets(collegeId);
         setPriceSets(defaults);
         setActiveSetId(defaults[0].id);
+        onApplyPriceSet(defaults[0], "none");
 
         Swal.fire({
           toast: true,
@@ -260,38 +269,85 @@ export default function BillingRatesModal({
   };
 
   // Save & Apply
-  const handleSaveAndApply = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveAndApply = (e?: React.FormEvent) => {
+    e?.preventDefault();
+
+    if (!activeSet.name || !activeSet.name.trim()) {
+      Swal.fire({
+        icon: "warning",
+        title: "Price Set Name Required",
+        text: "Please enter a valid, non-empty name for the price set before saving.",
+        confirmButtonColor: "#4f46e5",
+      });
+      return;
+    }
+
+    const invalidSet = priceSets.find((s) => !s.name || !s.name.trim());
+    if (invalidSet) {
+      Swal.fire({
+        icon: "warning",
+        title: "Invalid Price Set Name",
+        text: "One or more price sets have an empty name. Please provide valid names for all price sets.",
+        confirmButtonColor: "#4f46e5",
+      });
+      return;
+    }
+
+    // Sanitize rates so no negative or NaN values exist
+    const sanitizedActiveSet: BillingPriceSet = {
+      ...activeSet,
+      name:
+        activeSet.name.trim().toLowerCase() === "remuneration rates"
+          ? "Standard University Rates"
+          : activeSet.name.trim(),
+      seniorSupRate: Math.max(0, Number(activeSet.seniorSupRate) || 0),
+      juniorSupRate: Math.max(0, Number(activeSet.juniorSupRate) || 0),
+      theoryAssessmentRate: Math.max(0, Number(activeSet.theoryAssessmentRate) || 0),
+      moderationRate: Math.max(0, Number(activeSet.moderationRate) || 0),
+      twRate: Math.max(0, Number(activeSet.twRate) || 0),
+      practicalRate: Math.max(0, Number(activeSet.practicalRate ?? activeSet.owpRate) || 0),
+      oralRate: Math.max(0, Number(activeSet.oralRate ?? activeSet.owpRate) || 0),
+      owpRate: Math.max(0, Number(activeSet.owpRate ?? activeSet.practicalRate) || 0),
+      projectOralRate: Math.max(0, Number(activeSet.projectOralRate) || 0),
+      meRate: Math.max(0, Number(activeSet.meRate) || 0),
+      ttRate: Math.max(0, Number(activeSet.ttRate) || 0),
+      travelAllowanceRate: Math.max(0, Number(activeSet.travelAllowanceRate) || 0),
+      capAllowanceRate: Math.max(0, Number(activeSet.capAllowanceRate) || 0),
+    };
+
+    const sanitizedSets = priceSets.map((s) =>
+      s.id === sanitizedActiveSet.id ? sanitizedActiveSet : { ...s, name: s.name.trim() }
+    );
 
     // Persist all sets to storage and backend API
-    BillingService.savePriceSetToApi(activeSet);
-    BillingService.savePriceSets(priceSets);
+    BillingService.savePriceSetToApi({ ...sanitizedActiveSet, collegeId });
+    BillingService.savePriceSets(sanitizedSets, collegeId);
 
     // Apply active set to parent table according to targetScope
-    onApplyPriceSet(activeSet, targetScope);
+    onApplyPriceSet(sanitizedActiveSet, targetScope);
 
     Swal.fire({
       icon: "success",
       title: "Pricing Settings Saved!",
       html: `
         <div style="font-size: 13px; text-align: left; line-height: 1.6;">
-          <p>Active Price Set: <b>${activeSet.name}</b></p>
+          <p>Active Price Set: <b>${sanitizedActiveSet.name}</b></p>
           <p style="margin: 4px 0;">Faculty Pricing Visibility: <b>${
-            activeSet.showPricingToStaff
-              ? "👁️ Visible (Full Rates & Calculated Totals)"
-              : "🔒 Hidden (Faculty Only Enters Days/Duties)"
+            sanitizedActiveSet.showPricingToStaff
+              ? "Visible (Full Rates & Calculated Totals)"
+              : "Hidden (Faculty Only Enters Days/Duties)"
           }</b></p>
           <ul style="margin: 6px 0; padding-left: 18px; color: #475569;">
-            <li>Senior Supervision: ₹ ${activeSet.seniorSupRate} / day</li>
-            <li>Junior Supervision: ₹ ${activeSet.juniorSupRate} / session</li>
-            <li>Theory Assessment: ₹ ${activeSet.theoryAssessmentRate} / book</li>
-            <li>Paper Moderation: ₹ ${activeSet.moderationRate} / paper</li>
-            <li>Practical Exam: ₹ ${activeSet.practicalRate ?? activeSet.owpRate} / student</li>
-            <li>Oral Exam: ₹ ${activeSet.oralRate ?? activeSet.owpRate} / student</li>
-            <li>Project Oral: ₹ ${activeSet.projectOralRate ?? 25} / student</li>
-            <li>Remuneration for M.E.: ₹ ${activeSet.meRate ?? 100} / candidate</li>
-            <li>Term Work (TW): ₹ ${activeSet.twRate} / student</li>
-            <li>Term Test (IA): ₹ ${activeSet.ttRate} / paper</li>
+            <li>Senior Supervision: ₹ ${sanitizedActiveSet.seniorSupRate} / day</li>
+            <li>Junior Supervision: ₹ ${sanitizedActiveSet.juniorSupRate} / session</li>
+            <li>Theory Assessment: ₹ ${sanitizedActiveSet.theoryAssessmentRate} / book</li>
+            <li>Paper Moderation: ₹ ${sanitizedActiveSet.moderationRate} / paper</li>
+            <li>Practical Exam: ₹ ${sanitizedActiveSet.practicalRate ?? sanitizedActiveSet.owpRate} / student</li>
+            <li>Oral Exam: ₹ ${sanitizedActiveSet.oralRate ?? sanitizedActiveSet.owpRate} / student</li>
+            <li>Project Oral: ₹ ${sanitizedActiveSet.projectOralRate ?? 25} / student</li>
+            <li>Remuneration for M.E.: ₹ ${sanitizedActiveSet.meRate ?? 100} / candidate</li>
+            <li>Term Work (TW): ₹ ${sanitizedActiveSet.twRate} / student</li>
+            <li>Term Test (IA): ₹ ${sanitizedActiveSet.ttRate} / paper</li>
           </ul>
           ${
             targetScope === "all"
@@ -309,58 +365,19 @@ export default function BillingRatesModal({
     onClose();
   };
 
-  useEffect(() => {
-    const origOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.body.style.overflow = origOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose]);
-
-  return createPortal(
-    <div
-      className="swal-modal-overlay transition-opacity duration-200"
-      style={{
-        position: "fixed",
-        inset: 0,
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        width: "100vw",
-        height: "100vh",
-        zIndex: 999999,
-        backgroundColor: "rgba(15, 23, 42, 0.75)",
-        backdropFilter: "blur(4px)",
-        WebkitBackdropFilter: "blur(4px)",
-        overflowY: "auto",
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "center",
-        padding: "1rem",
-        boxSizing: "border-box",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      showCloseButton={false}
+      containerClassName="items-center justify-center p-4 sm:p-6 overflow-hidden"
+      className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 shadow-2xl"
     >
-      <div
-        className="relative z-10 my-4 sm:my-8 flex max-h-[92vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="flex flex-col h-full max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
           <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-brand-50 text-brand-600 dark:bg-brand-950 dark:text-brand-300">
               <Settings className="size-4" />
             </div>
             <div>
@@ -378,6 +395,7 @@ export default function BillingRatesModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
           >
@@ -400,9 +418,11 @@ export default function BillingRatesModal({
                 }`}
               >
                 <Layers className="size-3.5" />
-                <span>{s.name}</span>
+                <span>{s.name?.trim().toLowerCase() === "remuneration rates" ? "Standard University Rates" : s.name}</span>
                 {s.isDefault && (
-                  <Star className="size-3 fill-amber-400 text-amber-400 ml-0.5" />
+                  <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                    Default
+                  </span>
                 )}
                 {!s.showPricingToStaff && (
                   <span title="Pricing hidden from faculty">
@@ -415,21 +435,22 @@ export default function BillingRatesModal({
 
           <div className="flex items-center gap-1.5">
             {/* New Price Set */}
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="outline"
               onClick={handleAddNewSet}
-              className="flex items-center gap-1 rounded-lg border border-dashed border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 hover:text-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              className="h-8 !py-1 !px-2.5 !text-xs border-dashed"
+              startIcon={<Plus className="size-3.5" />}
             >
-              <Plus className="size-3.5" />
-              <span>New Set</span>
-            </button>
+              New Set
+            </Button>
 
             {/* Duplicate */}
             <button
               type="button"
               onClick={handleDuplicateSet}
               title="Duplicate this Price Set"
-              className="rounded-lg border border-gray-300 bg-white p-1.5 text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
             >
               <Copy className="size-3.5" />
             </button>
@@ -440,7 +461,7 @@ export default function BillingRatesModal({
               onClick={handleDeleteSet}
               title="Delete this Price Set"
               disabled={priceSets.length <= 1}
-              className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900/50 dark:bg-gray-800 dark:text-red-400"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900/50 dark:bg-gray-800 dark:text-red-400"
             >
               <Trash2 className="size-3.5" />
             </button>
@@ -451,39 +472,50 @@ export default function BillingRatesModal({
         <form onSubmit={handleSaveAndApply} className="flex flex-1 flex-col overflow-hidden">
           <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
             {/* Set Name, Description & Default Star */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300">
-                  Price Set Name:
-                </label>
+                <Label className="text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
+                  Price Set Name: <span className="text-rose-500">*</span>
+                </Label>
                 <input
                   type="text"
                   required
                   value={activeSet.name}
                   onChange={(e) => updateActiveField("name", e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-bold text-gray-900 outline-none focus:border-indigo-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
+                  placeholder="e.g. Standard University Rates"
+                  className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm font-semibold shadow-theme-xs outline-none transition-colors dark:bg-gray-800 dark:text-white ${
+                    !activeSet.name.trim()
+                      ? "border-rose-400 text-rose-900 focus:border-rose-500 focus:ring-3 focus:ring-rose-500/20 dark:border-rose-600 dark:text-rose-200"
+                      : "border-gray-300 text-gray-900 focus:border-brand-300 focus:ring-3 focus:ring-brand-500/20 dark:border-gray-700"
+                  }`}
                 />
+                {!activeSet.name.trim() && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-500">
+                    Price set name is required and cannot be empty.
+                  </p>
+                )}
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                <Label className="text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">
                   Default Set:
-                </label>
-                <div className="mt-1 flex items-center">
+                </Label>
+                <div className="flex items-center">
                   {activeSet.isDefault ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-                      <Star className="size-4 fill-amber-500 text-amber-500" />
+                    <span className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-3.5 text-xs font-bold text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300">
+                      <CheckCircle2 className="size-4 text-emerald-600" />
                       <span>Default Set</span>
                     </span>
                   ) : (
-                    <button
-                      type="button"
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-11 !px-3.5 !text-xs font-semibold"
                       onClick={handleSetAsDefault}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                      startIcon={<CheckCircle2 className="size-3.5 text-gray-400" />}
                     >
-                      <Star className="size-3.5 text-gray-400" />
-                      <span>Make Default</span>
-                    </button>
+                      Make Default
+                    </Button>
                   )}
                 </div>
               </div>
@@ -525,7 +557,7 @@ export default function BillingRatesModal({
                         </span>
                       ) : (
                         <span className="font-medium text-amber-800 dark:text-amber-300">
-                          🔒 Faculty ONLY enters their number of days, sessions & attendances. All rates, multiplications, and rupee amounts remain completely hidden.
+                          Faculty ONLY enters their number of days, sessions & attendances. All rates, multiplications, and rupee amounts remain completely hidden.
                         </span>
                       )}
                     </p>
@@ -533,24 +565,13 @@ export default function BillingRatesModal({
                 </div>
 
                 {/* The Toggle Switch */}
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveField("showPricingToStaff", !activeSet.showPricingToStaff)
+                <Switch
+                  checked={activeSet.showPricingToStaff}
+                  onChange={(checked) =>
+                    updateActiveField("showPricingToStaff", checked)
                   }
-                  className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-hidden ${
-                    activeSet.showPricingToStaff ? "bg-emerald-600" : "bg-gray-400 dark:bg-gray-600"
-                  }`}
-                  role="switch"
-                  aria-checked={activeSet.showPricingToStaff}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`pointer-events-none inline-block size-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                      activeSet.showPricingToStaff ? "translate-x-7" : "translate-x-0"
-                    }`}
-                  />
-                </button>
+                  color="blue"
+                />
               </div>
             </div>
 
@@ -868,35 +889,38 @@ export default function BillingRatesModal({
 
           {/* Modal Footer */}
           <div className="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-6 py-4 dark:border-gray-800 dark:bg-gray-900/50">
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-amber-800 border-amber-300 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-400 !px-3 !py-1.5 !text-xs"
               onClick={handleResetAllDefaults}
-              className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+              startIcon={<RotateCcw className="size-3.5" />}
             >
-              <RotateCcw className="size-3.5" />
-              <span>Reset All to Defaults</span>
-            </button>
+              Reset All to Defaults
+            </Button>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="outline"
+                className="!px-4 !py-2 !text-xs font-medium"
                 onClick={onClose}
-                className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
               >
                 Cancel
-              </button>
-              <button
-                type="submit"
-                className="flex items-center gap-1.5 rounded-lg bg-brand-500 px-4 py-2 text-xs font-medium text-white shadow-theme-xs hover:bg-brand-600"
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                className="!px-4 !py-2 !text-xs font-medium"
+                onClick={() => handleSaveAndApply()}
+                startIcon={<Save className="size-3.5" />}
               >
-                <Save className="size-3.5" />
-                <span>Save & Apply Price Set</span>
-              </button>
+                Save & Apply Price Set
+              </Button>
             </div>
           </div>
         </form>
       </div>
-    </div>,
-    document.body
+    </Modal>
   );
 }

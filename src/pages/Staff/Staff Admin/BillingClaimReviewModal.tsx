@@ -32,7 +32,6 @@ interface Props {
   onSaveCorrections: (updated: StaffClaimResponse) => void;
   onApprove: (claim: StaffClaimResponse) => void;
   onPreviewPdf: (claim: StaffClaimResponse) => void;
-  onResendLink?: (claim: StaffClaimResponse) => void;
   onClose: () => void;
 }
 
@@ -41,7 +40,6 @@ export default function BillingClaimReviewModal({
   onSaveCorrections,
   onApprove,
   onPreviewPdf,
-  onResendLink,
   onClose,
 }: Props) {
   const isExternal = claim.roleType === "external" || (claim as any).isExternal === true;
@@ -49,6 +47,99 @@ export default function BillingClaimReviewModal({
   const isApproved = claim.status === "APPROVED";
   const isSubmitted = claim.status === "SUBMITTED";
   const isManualEntry = !isApproved && !isSubmitted;
+
+  const availablePriceSets = useMemo(
+    () => BillingService.getPriceSets(claim.collegeId),
+    [claim.collegeId]
+  );
+
+  const [selectedPriceSetId, setSelectedPriceSetId] = useState<string>(() => {
+    const sr = claim.seniorSupRate || 0;
+    const jr = claim.juniorSupRate || 0;
+
+    // 1. Direct ID match with rate verification
+    if (claim.priceSetId) {
+      const idLower = String(claim.priceSetId).trim().toLowerCase();
+      const matched = availablePriceSets.find(
+        (s) =>
+          s.id?.toLowerCase() === idLower ||
+          (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+          (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      );
+      if (matched && ((sr === 0 || matched.seniorSupRate === sr) && (jr === 0 || matched.juniorSupRate === jr))) {
+        return matched.id;
+      }
+    }
+
+    // 2. Rate match
+    if (sr > 0 || jr > 0) {
+      const rateMatch = availablePriceSets.find(
+        (s) => (sr === 0 || s.seniorSupRate === sr) && (jr === 0 || s.juniorSupRate === jr)
+      );
+      if (rateMatch) return rateMatch.id;
+    }
+
+    // 3. Fallback ID match
+    if (claim.priceSetId) {
+      const idLower = String(claim.priceSetId).trim().toLowerCase();
+      const matched = availablePriceSets.find(
+        (s) =>
+          s.id?.toLowerCase() === idLower ||
+          (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+          (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      );
+      if (matched) return matched.id;
+    }
+
+    // 4. Name match
+    if (claim.priceSetName) {
+      const nameLower = claim.priceSetName.trim().toLowerCase();
+      const matched = availablePriceSets.find(
+        (s) => s.name?.trim().toLowerCase() === nameLower
+      );
+      if (matched) return matched.id;
+    }
+
+    return availablePriceSets[0]?.id || "";
+  });
+
+  const handlePriceSetChange = (newSetId: string) => {
+    setSelectedPriceSetId(newSetId);
+    const matched = availablePriceSets.find((s) => s.id === newSetId);
+    if (matched) {
+      setSeniorSupRate(matched.seniorSupRate);
+      setJuniorSupRate(matched.juniorSupRate);
+      if (isExternal) {
+        setTravelRate(matched.travelAllowanceRate);
+      }
+      setCapRate(matched.capAllowanceRate);
+      const prRate = isModerator ? matched.moderationRate : matched.theoryAssessmentRate;
+      setPaperRate(prRate);
+      setTwRate(matched.twRate);
+      setPracticalRate(matched.practicalRate ?? 10);
+      setOralRate(matched.oralRate ?? 10);
+      setProjectOralRate(matched.projectOralRate ?? 25);
+      setMeRate(matched.meRate ?? 100);
+      setOwpRate(matched.owpRate);
+      setTtRate(matched.ttRate);
+
+      setPaperItems((prev) =>
+        prev.map((it) => ({
+          ...it,
+          rate: prRate,
+          theoryRate: prRate,
+          twRate: matched.twRate,
+          practicalRate: matched.practicalRate,
+          oralRate: matched.oralRate,
+          projectOralRate: matched.projectOralRate,
+          meRate: matched.meRate,
+          ttRate: matched.ttRate,
+        }))
+      );
+    }
+  };
 
   // Form state for admin edits
   // Moderator TA & CAP allowances
@@ -63,14 +154,18 @@ export default function BillingClaimReviewModal({
   const [capRate, setCapRate] = useState(claim.capRate || 175);
 
   const [attendedSeniorSupDays, setAttendedSeniorSupDays] = useState(
-    claim.attendedSeniorSupDays || 0
+    claim.attendedSeniorSupDays > 0
+      ? claim.attendedSeniorSupDays
+      : claim.assignedSeniorSupDays || 0
   );
   const [seniorSupRate, setSeniorSupRate] = useState(
     claim.seniorSupRate || 250
   );
 
   const [attendedJuniorSupDays, setAttendedJuniorSupDays] = useState(
-    claim.attendedJuniorSupDays || 0
+    claim.attendedJuniorSupDays > 0
+      ? claim.attendedJuniorSupDays
+      : claim.assignedJuniorSupDays || 0
   );
   const [juniorSupRate, setJuniorSupRate] = useState(
     claim.juniorSupRate || 150
@@ -78,7 +173,7 @@ export default function BillingClaimReviewModal({
 
   const [paperCount, setPaperCount] = useState(claim.paperCount || 0);
   const [paperSubject, setPaperSubject] = useState(claim.paperSubject || "");
-  const [paperSemester, setPaperSemester] = useState(claim.paperSemester || "Sem-3");
+  const [paperSemester, setPaperSemester] = useState(claim.paperSemester || "");
   const [paperRate, setPaperRate] = useState(claim.paperRate || (isModerator ? 20 : 16));
 
   const [paperItems, setPaperItems] = useState<BillItem[]>(() => {
@@ -118,7 +213,7 @@ export default function BillingClaimReviewModal({
         {
           id: "sub-1",
           subject: claim.paperSubject || "",
-          semester: claim.paperSemester || "Sem-3",
+          semester: claim.paperSemester || "",
           rate: defRate,
           count: th,
           theoryCount: th,
@@ -145,7 +240,7 @@ export default function BillingClaimReviewModal({
       {
         id: "sub-1",
         subject: "",
-        semester: "Sem-3",
+        semester: claim.paperSemester || "",
         rate: defRate,
         count: 0,
         theoryCount: 0,
@@ -444,9 +539,9 @@ export default function BillingClaimReviewModal({
       bankName: bankName.trim(),
       ifscCode: ifscCode.trim(),
       adminRemarks: adminRemarks.trim(),
-      priceSetId: claim.priceSetId,
-      priceSetName: claim.priceSetName,
-      showPricingToStaff: claim.showPricingToStaff,
+      priceSetId: availablePriceSets.find((s) => s.id === selectedPriceSetId)?.id || claim.priceSetId,
+      priceSetName: availablePriceSets.find((s) => s.id === selectedPriceSetId)?.name || claim.priceSetName,
+      showPricingToStaff: availablePriceSets.find((s) => s.id === selectedPriceSetId)?.showPricingToStaff ?? claim.showPricingToStaff,
       grandTotal: calculatedTotal,
       amountInWords: words,
     };
@@ -491,8 +586,26 @@ export default function BillingClaimReviewModal({
     });
   };
 
-  const handleApproveClick = () => {
+  const handleApproveClick = async () => {
     if (!validateSubjectNames()) return;
+    const confirm = await Swal.fire({
+      title: `Approve Claim & Generate Bill?`,
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Officially sanction remuneration of <b>₹ ${calculatedTotal.toLocaleString()}</b> for <b>${claim.staffName}</b>?</p>
+        <div style="margin-top: 10px; padding: 10px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; color: #166534; font-size: 12px; line-height: 1.45;">
+          ✓ An official sequential bill number will be generated.<br/>
+          ✓ An email containing the approved bill report download link <b>(active for 7 days)</b> will be dispatched to <b>${claim.email || "faculty email"}</b>.
+        </div>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#10b981",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Yes, Approve & Send Bill",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
     const updated = getCurrentClaimPayload();
     onApprove(updated);
   };
@@ -526,13 +639,13 @@ export default function BillingClaimReviewModal({
         bottom: 0,
         width: "100vw",
         height: "100vh",
-        zIndex: 999999,
+        zIndex: 99999,
         backgroundColor: "rgba(15, 23, 42, 0.75)",
         backdropFilter: "blur(4px)",
         WebkitBackdropFilter: "blur(4px)",
-        overflowY: "auto",
+        overflow: "hidden",
         display: "flex",
-        alignItems: "flex-start",
+        alignItems: "center",
         justifyContent: "center",
         padding: "1rem",
         boxSizing: "border-box",
@@ -542,7 +655,7 @@ export default function BillingClaimReviewModal({
       }}
     >
       <div
-        className="relative z-10 my-4 sm:my-8 flex max-h-[92vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
+        className="relative z-10 flex max-h-[90vh] w-full max-w-5xl xl:max-w-6xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -573,7 +686,7 @@ export default function BillingClaimReviewModal({
                     }`}
                 >
                   {isApproved
-                    ? `✓ Approved & Locked (Bill No: ${claim.savedBillNo || "Generated"})`
+                    ? `Approved & Locked (Bill No: ${claim.savedBillNo || "Generated"})`
                     : isSubmitted
                       ? "Response Submitted (Needs Review)"
                       : claim.status === "LINK_SENT"
@@ -592,8 +705,11 @@ export default function BillingClaimReviewModal({
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => onPreviewPdf(getCurrentClaimPayload())}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+              onClick={() => {
+                onClose();
+                onPreviewPdf(getCurrentClaimPayload());
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 cursor-pointer"
             >
               <Eye className="size-3.5 text-indigo-600" />
               <span>Preview PDF</span>
@@ -610,7 +726,7 @@ export default function BillingClaimReviewModal({
         {/* Form Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs text-gray-800 dark:text-gray-200">
           {/* Faculty Profile Bar (Identical to User View) */}
-          <div className="grid grid-cols-2 gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/50 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-800 dark:bg-gray-800/50 sm:grid-cols-5">
             <div>
               <span className="text-[11px] text-gray-500 dark:text-gray-400">Faculty Name:</span>
               <p className="font-bold text-gray-900 dark:text-white">{claim.staffName}</p>
@@ -636,6 +752,33 @@ export default function BillingClaimReviewModal({
                     ? "Internal Moderator"
                     : claim.designation || "Staff"}
               </p>
+            </div>
+            <div>
+              <span className="text-[11px] text-gray-500 dark:text-gray-400">Rate Set / Profile:</span>
+              {isApproved ? (
+                <p className="font-bold text-gray-900 dark:text-white">
+                  {(() => {
+                    const raw = availablePriceSets.find((s) => s.id === selectedPriceSetId)?.name || claim.priceSetName || "Locked";
+                    return raw.trim().toLowerCase() === "remuneration rates" ? "Standard University Rates" : raw;
+                  })()}
+                </p>
+              ) : (
+                <select
+                  value={selectedPriceSetId}
+                  onChange={(e) => handlePriceSetChange(e.target.value)}
+                  className="mt-0.5 block w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs font-semibold text-gray-700 shadow-2xs focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 cursor-pointer"
+                  title="Change Price Set profile for this faculty claim"
+                >
+                  {availablePriceSets.map((ps) => {
+                    const label = ps.name?.trim().toLowerCase() === "remuneration rates" ? "Standard University Rates" : ps.name;
+                    return (
+                      <option key={ps.id} value={ps.id}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
             </div>
           </div>
 
@@ -1339,23 +1482,31 @@ export default function BillingClaimReviewModal({
             />
           </div>
 
-          {/* LIVE TOTAL SUMMARY CARD */}
-          <div className="flex flex-col gap-2 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50 to-blue-50 p-4 dark:border-indigo-900/50 dark:from-indigo-950/40 dark:to-blue-950/40 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                Total Remuneration Sanctioned
+        </div>
+
+        {/* Pinned Modal Footer with Total Summary & Action Buttons */}
+        <div className="flex flex-col gap-3 border-t border-gray-200 bg-gray-50/80 px-6 py-3.5 dark:border-gray-800 dark:bg-gray-850 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4">
+            <div className="rounded-xl border border-indigo-100 bg-white px-3.5 py-1.5 shadow-xs dark:border-indigo-900/40 dark:bg-gray-800">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                Total Sanctioned
               </span>
-              <div className="text-2xl font-black text-indigo-950 dark:text-white">
+              <div className="text-lg font-black text-indigo-950 dark:text-white leading-tight">
                 ₹ {calculatedTotal.toLocaleString()}
               </div>
-              <div className="text-[11px] italic text-indigo-600 dark:text-indigo-400">{words}</div>
+              <div className="text-[10px] italic text-indigo-600 dark:text-indigo-400 max-w-xs truncate">{words}</div>
             </div>
+            <div className="hidden text-[11px] text-gray-500 md:block">
+              Token: <code className="font-mono text-gray-700 dark:text-gray-300">{claim.token}</code>
+            </div>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
             {isApproved ? (
-              <div className="flex items-center gap-2">
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-100/80 px-3.5 py-2 text-xs font-bold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <>
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-100/80 px-3 py-1.5 text-xs font-bold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                   <Lock className="size-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span>Approved & Locked (Bill: {claim.savedBillNo || "Generated"})</span>
+                  <span>Approved (Bill: {claim.savedBillNo || "Generated"})</span>
                 </div>
                 <button
                   type="button"
@@ -1363,30 +1514,19 @@ export default function BillingClaimReviewModal({
                     onClose();
                     onPreviewPdf(claim);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-indigo-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700 cursor-pointer"
                 >
-                  <Eye className="size-4" />
+                  <Eye className="size-3.5" />
                   <span>View Official Bill</span>
                 </button>
-              </div>
+              </>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                {onResendLink && (
-                  <button
-                    type="button"
-                    onClick={() => onResendLink(claim)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 cursor-pointer"
-                    title={`Resend claim link email to ${claim.staffName} (${claim.email || "No email"})`}
-                  >
-                    <Mail className="size-3.5" />
-                    <span>Resend Claim Link</span>
-                  </button>
-                )}
-
+              <>
                 <button
                   type="button"
                   onClick={handleSave}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 shadow-sm transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-700 shadow-xs transition hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300 cursor-pointer"
+                  title="Save edits directly to claim record"
                 >
                   <Save className="size-3.5" />
                   <span>{isManualEntry ? "Save Claim as Submitted" : "Save Changes"}</span>
@@ -1395,27 +1535,23 @@ export default function BillingClaimReviewModal({
                 <button
                   type="button"
                   onClick={handleApproveClick}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700 cursor-pointer"
+                  title="Approve remuneration claim and generate official bill"
                 >
                   <CheckCircle2 className="size-4" />
                   <span>Approve & Generate Bill</span>
                 </button>
-              </div>
+              </>
             )}
-          </div>
-        </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3 dark:border-gray-800">
-          <div className="text-xs text-gray-500">
-            Link Token: <code className="font-mono text-gray-700 dark:text-gray-300">{claim.token}</code>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-gray-300 bg-white px-4 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 cursor-pointer"
+            >
+              Close
+            </button>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-gray-300 bg-white px-4 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-          >
-            Close
-          </button>
         </div>
       </div>
     </div>,

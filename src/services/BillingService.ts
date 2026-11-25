@@ -1,6 +1,8 @@
 import * as ExcelJS from "exceljs";
 import { saveAs } from "file-saver";
 import apiClient from "../api/Client";
+import { readCollegeId } from "../data/session";
+import { appStorage } from "../utils/appStorage";
 
 export function ensureValidGuid(id?: string): string {
   const guidRegex =
@@ -28,7 +30,25 @@ export function toNullableGuid(val?: string | null): string | null {
   if (!val) return null;
   const guidRegex =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  return guidRegex.test(val) ? val : null;
+  return guidRegex.test(val.trim()) ? val.trim() : null;
+}
+
+export function toNullableDate(val?: string | null): string | null {
+  if (!val || typeof val !== "string" || !val.trim()) return null;
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/**
+ * Returns the absolute base URL of the client application, respecting import.meta.env.BASE_URL
+ * for deployed sub-paths (e.g. https://domain.com/exam/ or http://localhost:5173/).
+ */
+export function getBillingAppUrl(): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const base = import.meta.env.BASE_URL || "/";
+  const cleanBase = base.startsWith("/") ? base : `/${base}`;
+  const full = `${origin}${cleanBase}`;
+  return full.endsWith("/") ? full : `${full}/`;
 }
 
 export type BillRoleType = "supervisor" | "examiner" | "moderator" | "external";
@@ -70,10 +90,13 @@ export interface AllowanceItem {
 
 export interface StaffBill {
   id: string;
+  collegeId?: string;
   billNo: string;
   date: string;
   ayid?: string;
   examTitle: string;
+  dutyChartId?: string;
+  examId?: string;
   staffId: string;
   staffName: string;
   department: string;
@@ -139,10 +162,13 @@ export interface StaffBill {
 
 export interface ModeratorBill {
   id: string;
+  collegeId?: string;
   billNo: string;
   date: string;
   ayid?: string;
   examTitle: string;
+  dutyChartId?: string;
+  examId?: string;
   branch: string;
 
   moderatorType: "internal" | "external";
@@ -179,16 +205,18 @@ export interface ModeratorBill {
   createdAt: string;
 }
 
-export type ClaimStatus = "NOT_SENT" | "LINK_SENT" | "SUBMITTED" | "APPROVED" | "STOPPED";
+export type ClaimStatus = "NOT_SENT" | "LINK_SENT" | "SUBMITTED" | "APPROVED" | "STOPPED" | "EXPIRED";
 
 export interface StaffClaimResponse {
   id: string; // unique claim id
+  collegeId?: string;
   token: string; // token for /billing-claim#<token>
   dutyChartId: string; // supervision letter session id
   sessionName: string; // supervision letter session name
   sessionHalf?: string;
   sessionDates?: string;
   examTitle?: string;
+  examId?: string;
   ayid?: string;
 
   staffId: string;
@@ -324,6 +352,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Extracts a clean, user-friendly error message from Axios or standard errors,
+ * inspecting response.data.message, response.data.Message, validation errors, and network errors.
+ */
+export function getBillingErrorMessage(
+  err: unknown,
+  fallback = "An unexpected error occurred."
+): string {
+  if (!err) return fallback;
+  if (typeof err === "string") return err;
+
+  if (isRecord(err)) {
+    const response = isRecord(err.response) ? err.response : undefined;
+    if (response && isRecord(response.data)) {
+      const data = response.data as Record<string, unknown>;
+      if (typeof data.message === "string" && data.message.trim()) return data.message.trim();
+      if (typeof data.Message === "string" && data.Message.trim()) return data.Message.trim();
+      if (typeof data.title === "string" && data.title.trim()) {
+        if (isRecord(data.errors)) {
+          const errList: string[] = [];
+          for (const key of Object.keys(data.errors)) {
+            const val = (data.errors as Record<string, unknown>)[key];
+            if (Array.isArray(val)) {
+              errList.push(...val.filter((v): v is string => typeof v === "string"));
+            } else if (typeof val === "string") {
+              errList.push(val);
+            }
+          }
+          if (errList.length > 0) return `${data.title}: ${errList.join(", ")}`;
+        }
+        return data.title.trim();
+      }
+    }
+    const errObj = err as { message?: unknown };
+    if (typeof errObj.message === "string" && errObj.message.trim()) {
+      return errObj.message.trim();
+    }
+  }
+
+  return fallback;
+}
+
 // ==========================================
 // CONFIGURABLE REMUNERATION RATES BY SECTION
 // ==========================================
@@ -366,6 +436,7 @@ export const DEFAULT_BILLING_RATES: BillingRates = {
 
 export interface BillingPriceSet extends BillingRates {
   id: string;
+  collegeId?: string;
   name: string;
   description?: string;
   isDefault?: boolean;
@@ -444,6 +515,38 @@ const MOD_BILLS_KEY = "gradesphere_moderator_bills";
 const STAFF_CLAIMS_KEY = "gradesphere_staff_claims";
 const BILLING_RATES_KEY = "gradesphere_billing_rates";
 const PRICE_SETS_KEY = "gradesphere_price_sets";
+
+export function getBillingCollegeId(collegeId?: string): string {
+  if (collegeId && collegeId.trim()) return collegeId.trim();
+  const token = appStorage.get("authToken");
+  const fromToken = readCollegeId(token, null);
+  if (fromToken) return fromToken;
+  const userStr = appStorage.get("authUser");
+  if (userStr) {
+    try {
+      const u = JSON.parse(userStr);
+      if (u.CollegeId) return u.CollegeId;
+    } catch { }
+  }
+  return "global";
+}
+
+export function getScopedStorageKey(baseKey: string, collegeId?: string): string {
+  const cid = getBillingCollegeId(collegeId);
+  return `${baseKey}_${cid}`;
+}
+
+// Automatically clean up old un-scoped global keys that might leak cross-organization data
+try {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(STAFF_BILLS_KEY);
+    localStorage.removeItem(MOD_BILLS_KEY);
+    localStorage.removeItem(STAFF_CLAIMS_KEY);
+    localStorage.removeItem("exam_staff_bills");
+    localStorage.removeItem("exam_moderator_bills");
+    localStorage.removeItem("exam_staff_claims");
+  }
+} catch { }
 
 /** Convert a number into Indian Rupee Words format */
 export function numberToWords(amount: number): string {
@@ -534,9 +637,9 @@ export function numberToWords(amount: number): string {
 
 export const BillingService = {
   // Multiple Price Sets
-  getPriceSets(): BillingPriceSet[] {
+  getPriceSets(collegeId?: string): BillingPriceSet[] {
     try {
-      const data = localStorage.getItem(PRICE_SETS_KEY);
+      const data = localStorage.getItem(getScopedStorageKey(PRICE_SETS_KEY, collegeId));
       if (!data) return DEFAULT_PRICE_SETS.map((p) => ({ ...p }));
       const parsed = JSON.parse(data);
       if (Array.isArray(parsed) && parsed.length > 0) {
@@ -552,9 +655,15 @@ export const BillingService = {
           const fallback =
             DEFAULT_PRICE_SETS.find((d) => d.id === p.id) ||
             DEFAULT_PRICE_SETS[0];
+          const rawName = (p.name || fallback.name || "").trim();
+          const normalizedName =
+            !rawName || rawName.toLowerCase() === "remuneration rates"
+              ? "Standard University Rates"
+              : rawName;
           return {
             ...fallback,
             ...p,
+            name: normalizedName,
             id: p.id || ensureValidGuid(),
             seniorSupRate: p.seniorSupRate ?? fallback.seniorSupRate ?? 250,
             juniorSupRate: p.juniorSupRate ?? fallback.juniorSupRate ?? 150,
@@ -599,9 +708,15 @@ export const BillingService = {
               p.id !== "pset_duty_verification_only" &&
               !p.name?.toLowerCase().includes("duty verification"),
           )
-          .map((p) => ({
-            id: p.id || ensureValidGuid(),
-            name: p.name || "Remuneration Rates",
+          .map((p) => {
+            const rawName = (p.name || "").trim();
+            const normalizedName =
+              !rawName || rawName.toLowerCase() === "remuneration rates"
+                ? "Standard University Rates"
+                : rawName;
+            return {
+              id: p.id || ensureValidGuid(),
+              name: normalizedName,
             description: p.description || "",
             isDefault: !!p.isDefault,
             showPricingToStaff: p.showPricingToStaff ?? true,
@@ -618,7 +733,8 @@ export const BillingService = {
             ttRate: Number(p.ttRate) || 4,
             travelAllowanceRate: Number(p.travelAllowanceRate) || 200,
             capAllowanceRate: Number(p.capAllowanceRate) || 175,
-          }));
+          };
+        });
         this.savePriceSets(cleaned);
         return cleaned;
       }
@@ -665,18 +781,50 @@ export const BillingService = {
     return list.find((s) => s.id === id);
   },
 
-  getDefaultPriceSet(): BillingPriceSet {
-    const sets = this.getPriceSets();
-    return sets.find((s) => s.isDefault) || sets[0] || DEFAULT_PRICE_SETS[0];
+  getDefaultPriceSet(collegeId?: string): BillingPriceSet {
+    const sets = this.getPriceSets(collegeId);
+    const explicitDefault = sets.find((s) => s.isDefault);
+    if (explicitDefault) return explicitDefault;
+    const standard = sets.find(
+      (s) => s.id === "pset_standard_ug" || s.name.toLowerCase().includes("standard")
+    );
+    if (standard) return standard;
+    return sets[0] || DEFAULT_PRICE_SETS[0];
   },
 
-  savePriceSets(sets: BillingPriceSet[]): BillingPriceSet[] {
+  resolvePriceSetGuid(idOrName?: string | null, collegeId?: string): string | null {
+    if (!idOrName) return null;
+    const clean = String(idOrName).trim();
+    const directGuid = toNullableGuid(clean);
+    if (directGuid) return directGuid;
+
+    try {
+      const sets = this.getPriceSets(collegeId);
+      const lower = clean.toLowerCase();
+      const matched = sets.find(
+        (s) =>
+          s.id?.toLowerCase() === lower ||
+          s.name?.trim().toLowerCase() === lower ||
+          (lower === "pset_standard_ug" && (s.name.toLowerCase().includes("standard") || s.name.toLowerCase().includes("remuneration"))) ||
+          (lower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (lower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      );
+      if (matched?.id && toNullableGuid(matched.id)) {
+        return matched.id;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  },
+
+  savePriceSets(sets: BillingPriceSet[], collegeId?: string): BillingPriceSet[] {
     const cleaned = sets.filter(
       (s) =>
         s.id !== "pset_duty_verification_only" &&
         !s.name?.toLowerCase().includes("duty verification"),
     );
-    localStorage.setItem(PRICE_SETS_KEY, JSON.stringify(cleaned));
+    localStorage.setItem(getScopedStorageKey(PRICE_SETS_KEY, collegeId), JSON.stringify(cleaned));
     // Also keep active default rates in sync with default price set
     const defaultSet = cleaned.find((s) => s.isDefault) || cleaned[0];
     if (defaultSet) {
@@ -690,44 +838,44 @@ export const BillingService = {
         ttRate: defaultSet.ttRate,
         travelAllowanceRate: defaultSet.travelAllowanceRate,
         capAllowanceRate: defaultSet.capAllowanceRate,
-      });
+      }, collegeId);
     }
     return cleaned;
   },
 
-  savePriceSet(priceSet: BillingPriceSet): BillingPriceSet {
-    const sets = this.getPriceSets();
+  savePriceSet(priceSet: BillingPriceSet, collegeId?: string): BillingPriceSet {
+    const sets = this.getPriceSets(collegeId);
     const idx = sets.findIndex((s) => s.id === priceSet.id);
     if (idx >= 0) {
       sets[idx] = priceSet;
     } else {
       sets.push(priceSet);
     }
-    this.savePriceSets(sets);
+    this.savePriceSets(sets, collegeId);
     return priceSet;
   },
 
-  deletePriceSet(id: string): BillingPriceSet[] {
-    let sets = this.getPriceSets();
+  deletePriceSet(id: string, collegeId?: string): BillingPriceSet[] {
+    let sets = this.getPriceSets(collegeId);
     sets = sets.filter((s) => s.id !== id);
     if (sets.length === 0) {
       sets = DEFAULT_PRICE_SETS.map((p) => ({ ...p }));
     } else if (!sets.some((s) => s.isDefault)) {
       sets[0].isDefault = true;
     }
-    this.savePriceSets(sets);
+    this.savePriceSets(sets, collegeId);
     return sets;
   },
 
-  resetPriceSets(): BillingPriceSet[] {
-    localStorage.removeItem(PRICE_SETS_KEY);
+  resetPriceSets(collegeId?: string): BillingPriceSet[] {
+    localStorage.removeItem(getScopedStorageKey(PRICE_SETS_KEY, collegeId));
     return DEFAULT_PRICE_SETS.map((p) => ({ ...p }));
   },
 
   // Configurable Remuneration Rates
-  getBillingRates(): BillingRates {
+  getBillingRates(collegeId?: string): BillingRates {
     try {
-      const data = localStorage.getItem(BILLING_RATES_KEY);
+      const data = localStorage.getItem(getScopedStorageKey(BILLING_RATES_KEY, collegeId));
       if (!data) return { ...DEFAULT_BILLING_RATES };
       return { ...DEFAULT_BILLING_RATES, ...JSON.parse(data) };
     } catch {
@@ -735,166 +883,254 @@ export const BillingService = {
     }
   },
 
-  saveBillingRates(rates: BillingRates): BillingRates {
-    localStorage.setItem(BILLING_RATES_KEY, JSON.stringify(rates));
+  saveBillingRates(rates: BillingRates, collegeId?: string): BillingRates {
+    localStorage.setItem(getScopedStorageKey(BILLING_RATES_KEY, collegeId), JSON.stringify(rates));
     return rates;
   },
 
-  resetBillingRates(): BillingRates {
-    localStorage.removeItem(BILLING_RATES_KEY);
+  resetBillingRates(collegeId?: string): BillingRates {
+    localStorage.removeItem(getScopedStorageKey(BILLING_RATES_KEY, collegeId));
     return { ...DEFAULT_BILLING_RATES };
   },
 
   // Staff Bills
-  getStaffBills(): StaffBill[] {
+  getStaffBills(collegeId?: string): StaffBill[] {
     try {
-      const data = localStorage.getItem(STAFF_BILLS_KEY);
+      const data = localStorage.getItem(getScopedStorageKey(STAFF_BILLS_KEY, collegeId));
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
     }
   },
 
-  saveStaffBill(bill: StaffBill): StaffBill {
-    const list = this.getStaffBills();
+  saveStaffBill(bill: StaffBill, collegeId?: string): StaffBill {
+    const cid = getBillingCollegeId(collegeId || bill.collegeId);
+    const billToSave = { ...bill, collegeId: cid };
+    const list = this.getStaffBills(cid);
     const index = list.findIndex(
       (b) =>
-        b.id === bill.id ||
-        b.billNo.toLowerCase() === bill.billNo.toLowerCase(),
+        (b.id === billToSave.id &&
+          (!billToSave.examId || !b.examId || b.examId === billToSave.examId) &&
+          (!billToSave.dutyChartId || !b.dutyChartId || b.dutyChartId === billToSave.dutyChartId)) ||
+        (billToSave.billNo && b.billNo && b.billNo.toLowerCase() === billToSave.billNo.toLowerCase()),
     );
     if (index >= 0) {
-      list[index] = { ...bill, id: list[index].id };
+      list[index] = { ...billToSave, id: list[index].id };
     } else {
-      list.unshift(bill);
+      list.unshift(billToSave);
     }
-    localStorage.setItem(STAFF_BILLS_KEY, JSON.stringify(list));
-    return bill;
+    localStorage.setItem(getScopedStorageKey(STAFF_BILLS_KEY, cid), JSON.stringify(list));
+    return billToSave;
   },
 
-  deleteStaffBill(id: string): boolean {
-    const list = this.getStaffBills().filter((b) => b.id !== id);
-    localStorage.setItem(STAFF_BILLS_KEY, JSON.stringify(list));
+  deleteStaffBill(id: string, collegeId?: string): boolean {
+    const cid = getBillingCollegeId(collegeId);
+    const list = this.getStaffBills(cid).filter((b) => b.id !== id);
+    localStorage.setItem(getScopedStorageKey(STAFF_BILLS_KEY, cid), JSON.stringify(list));
     return true;
   },
 
-  getStaffBillByNo(billNo: string): StaffBill | undefined {
+  getStaffBillByNo(billNo: string, collegeId?: string): StaffBill | undefined {
     const clean = billNo.trim().toLowerCase();
-    return this.getStaffBills().find(
+    return this.getStaffBills(collegeId).find(
       (b) => b.billNo.trim().toLowerCase() === clean,
     );
   },
 
   // Moderator Bills
-  getModeratorBills(): ModeratorBill[] {
+  getModeratorBills(collegeId?: string): ModeratorBill[] {
     try {
-      const data = localStorage.getItem(MOD_BILLS_KEY);
+      const data = localStorage.getItem(getScopedStorageKey(MOD_BILLS_KEY, collegeId));
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
     }
   },
 
-  saveModeratorBill(bill: ModeratorBill): ModeratorBill {
-    const list = this.getModeratorBills();
+  saveModeratorBill(bill: ModeratorBill, collegeId?: string): ModeratorBill {
+    const cid = getBillingCollegeId(collegeId || bill.collegeId);
+    const billToSave = { ...bill, collegeId: cid };
+    const list = this.getModeratorBills(cid);
     const index = list.findIndex(
       (b) =>
-        b.id === bill.id ||
-        b.billNo.toLowerCase() === bill.billNo.toLowerCase(),
+        (b.id === billToSave.id &&
+          (!billToSave.examId || !b.examId || b.examId === billToSave.examId) &&
+          (!billToSave.dutyChartId || !b.dutyChartId || b.dutyChartId === billToSave.dutyChartId)) ||
+        (billToSave.billNo && b.billNo && b.billNo.toLowerCase() === billToSave.billNo.toLowerCase()),
     );
     if (index >= 0) {
-      list[index] = { ...bill, id: list[index].id };
+      list[index] = { ...billToSave, id: list[index].id };
     } else {
-      list.unshift(bill);
+      list.unshift(billToSave);
     }
-    localStorage.setItem(MOD_BILLS_KEY, JSON.stringify(list));
-    return bill;
+    localStorage.setItem(getScopedStorageKey(MOD_BILLS_KEY, cid), JSON.stringify(list));
+    return billToSave;
   },
 
-  deleteModeratorBill(id: string): boolean {
-    const list = this.getModeratorBills().filter((b) => b.id !== id);
-    localStorage.setItem(MOD_BILLS_KEY, JSON.stringify(list));
+  deleteModeratorBill(id: string, collegeId?: string): boolean {
+    const cid = getBillingCollegeId(collegeId);
+    const list = this.getModeratorBills(cid).filter((b) => b.id !== id);
+    localStorage.setItem(getScopedStorageKey(MOD_BILLS_KEY, cid), JSON.stringify(list));
     return true;
   },
 
-  getModeratorBillByNo(billNo: string): ModeratorBill | undefined {
+  getModeratorBillByNo(billNo: string, collegeId?: string): ModeratorBill | undefined {
     const clean = billNo.trim().toLowerCase();
-    return this.getModeratorBills().find(
+    return this.getModeratorBills(collegeId).find(
       (b) => b.billNo.trim().toLowerCase() === clean,
     );
   },
 
-  // Next bill no generator
-  getNextBillNo(type: "STAFF" | "MOD"): string {
+  // Collect all known bill numbers across bills, claims, and local storage to prevent repetition (scoped by type)
+  getAllKnownBillNos(type: "STAFF" | "MOD", collegeId?: string): Set<string> {
+    const cid = getBillingCollegeId(collegeId);
+    const set = new Set<string>();
     const year = new Date().getFullYear();
     const prefix = type === "STAFF" ? `STF/${year}/` : `MOD/${year}/`;
-    const list =
-      type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
-    let maxNum = 0;
-    for (const b of list) {
-      if (b.billNo && b.billNo.startsWith(prefix)) {
-        const numPart = parseInt(b.billNo.replace(prefix, ""), 10);
-        if (!isNaN(numPart) && numPart > maxNum) {
-          maxNum = numPart;
-        }
-      }
+
+    if (type === "STAFF") {
+      const staffBills = this.getStaffBills(cid);
+      staffBills.forEach((b) => {
+        if (b.billNo && b.billNo.startsWith(prefix)) set.add(b.billNo.trim());
+      });
+      const claims = this.getStaffClaims(cid);
+      claims.forEach((c) => {
+        if (c.savedBillNo && c.savedBillNo.startsWith(prefix)) set.add(c.savedBillNo.trim());
+      });
+    } else {
+      const modBills = this.getModeratorBills(cid);
+      modBills.forEach((b) => {
+        if (b.billNo && b.billNo.startsWith(prefix)) set.add(b.billNo.trim());
+      });
+      const claims = this.getStaffClaims(cid);
+      claims.forEach((c) => {
+        if (c.savedBillNo && c.savedBillNo.startsWith(prefix)) set.add(c.savedBillNo.trim());
+      });
     }
-    return `${prefix}${String(maxNum + 1).padStart(3, "0")}`;
+
+    return set;
   },
 
-  generateNextBillNos(type: "STAFF" | "MOD", count: number): string[] {
+  // Collision-free Next bill no generator
+  getNextBillNo(type: "STAFF" | "MOD", collegeId?: string, additionalExistingNos?: string[]): string {
     const year = new Date().getFullYear();
     const prefix = type === "STAFF" ? `STF/${year}/` : `MOD/${year}/`;
-    const list =
-      type === "STAFF" ? this.getStaffBills() : this.getModeratorBills();
+    const knownNos = this.getAllKnownBillNos(type, collegeId);
+    if (additionalExistingNos) {
+      additionalExistingNos.forEach((n) => {
+        if (n && n.startsWith(prefix)) knownNos.add(n.trim());
+      });
+    }
+
     let maxNum = 0;
-    for (const b of list) {
-      if (b.billNo && b.billNo.startsWith(prefix)) {
-        const numPart = parseInt(b.billNo.replace(prefix, ""), 10);
+    for (const bNo of knownNos) {
+      if (bNo.startsWith(prefix)) {
+        const rawSuffix = bNo.replace(prefix, "").trim();
+        const numPart = parseInt(rawSuffix, 10);
         if (!isNaN(numPart) && numPart > maxNum) {
           maxNum = numPart;
         }
       }
     }
+
+    let nextNum = maxNum + 1;
+    let candidate = `${prefix}${String(nextNum).padStart(3, "0")}`;
+    while (knownNos.has(candidate)) {
+      nextNum++;
+      candidate = `${prefix}${String(nextNum).padStart(3, "0")}`;
+    }
+    return candidate;
+  },
+
+  generateNextBillNos(type: "STAFF" | "MOD", count: number, collegeId?: string, additionalExistingNos?: string[]): string[] {
+    const year = new Date().getFullYear();
+    const prefix = type === "STAFF" ? `STF/${year}/` : `MOD/${year}/`;
+    const knownNos = this.getAllKnownBillNos(type, collegeId);
+    if (additionalExistingNos) {
+      additionalExistingNos.forEach((n) => {
+        if (n && n.startsWith(prefix)) knownNos.add(n.trim());
+      });
+    }
+
+    let maxNum = 0;
+    for (const bNo of knownNos) {
+      if (bNo.startsWith(prefix)) {
+        const rawSuffix = bNo.replace(prefix, "").trim();
+        const numPart = parseInt(rawSuffix, 10);
+        if (!isNaN(numPart) && numPart > maxNum) {
+          maxNum = numPart;
+        }
+      }
+    }
+
     const result: string[] = [];
-    for (let i = 1; i <= count; i++) {
-      result.push(`${prefix}${String(maxNum + i).padStart(3, "0")}`);
+    let nextNum = maxNum + 1;
+    while (result.length < count) {
+      const candidate = `${prefix}${String(nextNum).padStart(3, "0")}`;
+      if (!knownNos.has(candidate)) {
+        result.push(candidate);
+        knownNos.add(candidate);
+      }
+      nextNum++;
     }
     return result;
   },
 
-  saveStaffBills(bills: StaffBill[]): StaffBill[] {
-    const list = this.getStaffBills();
+  async getNextBillNoFromApi(type: "STAFF" | "MOD", collegeId?: string): Promise<string> {
+    try {
+      const response = await apiClient.get<{ billNo: string }>(
+        `/Billing/next-bill-no?type=${type}${collegeId ? `&collegeId=${collegeId}` : ""}`
+      );
+      if (response.data && response.data.billNo) {
+        return response.data.billNo;
+      }
+    } catch (err) {
+      console.warn("Could not fetch next bill no from API, falling back to local computation:", err);
+    }
+    return this.getNextBillNo(type, collegeId);
+  },
+
+  saveStaffBills(bills: StaffBill[], collegeId?: string): StaffBill[] {
+    const cid = getBillingCollegeId(collegeId);
+    const list = this.getStaffBills(cid);
     bills.forEach((bill) => {
+      const billToSave = { ...bill, collegeId: cid };
       const index = list.findIndex(
         (b) =>
-          b.id === bill.id ||
-          (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase()),
+          (b.id === billToSave.id &&
+            (!billToSave.examId || !b.examId || b.examId === billToSave.examId) &&
+            (!billToSave.dutyChartId || !b.dutyChartId || b.dutyChartId === billToSave.dutyChartId)) ||
+          (billToSave.billNo && b.billNo && b.billNo.toLowerCase() === billToSave.billNo.toLowerCase()),
       );
       if (index >= 0) {
-        list[index] = { ...bill, id: list[index].id };
+        list[index] = { ...billToSave, id: list[index].id };
       } else {
-        list.unshift(bill);
+        list.unshift(billToSave);
       }
     });
-    localStorage.setItem(STAFF_BILLS_KEY, JSON.stringify(list));
+    localStorage.setItem(getScopedStorageKey(STAFF_BILLS_KEY, cid), JSON.stringify(list));
     return bills;
   },
 
-  saveModeratorBills(bills: ModeratorBill[]): ModeratorBill[] {
-    const list = this.getModeratorBills();
+  saveModeratorBills(bills: ModeratorBill[], collegeId?: string): ModeratorBill[] {
+    const cid = getBillingCollegeId(collegeId);
+    const list = this.getModeratorBills(cid);
     bills.forEach((bill) => {
+      const billToSave = { ...bill, collegeId: cid };
       const index = list.findIndex(
         (b) =>
-          b.id === bill.id ||
-          (bill.billNo && b.billNo.toLowerCase() === bill.billNo.toLowerCase()),
+          (b.id === billToSave.id &&
+            (!billToSave.examId || !b.examId || b.examId === billToSave.examId) &&
+            (!billToSave.dutyChartId || !b.dutyChartId || b.dutyChartId === billToSave.dutyChartId)) ||
+          (billToSave.billNo && b.billNo && b.billNo.toLowerCase() === billToSave.billNo.toLowerCase()),
       );
       if (index >= 0) {
-        list[index] = { ...bill, id: list[index].id };
+        list[index] = { ...billToSave, id: list[index].id };
       } else {
-        list.unshift(bill);
+        list.unshift(billToSave);
       }
     });
-    localStorage.setItem(MOD_BILLS_KEY, JSON.stringify(list));
+    localStorage.setItem(getScopedStorageKey(MOD_BILLS_KEY, cid), JSON.stringify(list));
     return bills;
   },
 
@@ -1030,12 +1266,17 @@ export const BillingService = {
   // STAFF CLAIM RESPONSES & WORKFLOW
   // ==========================================
 
-  getStaffClaims(dutyChartId?: string): StaffClaimResponse[] {
+  getStaffClaims(dutyChartId?: string, collegeId?: string): StaffClaimResponse[] {
     try {
-      const data = localStorage.getItem(STAFF_CLAIMS_KEY);
+      const cid = getBillingCollegeId(collegeId);
+      const data = localStorage.getItem(getScopedStorageKey(STAFF_CLAIMS_KEY, cid));
       const list: StaffClaimResponse[] = data ? JSON.parse(data) : [];
       if (dutyChartId) {
-        return list.filter((c) => c.dutyChartId === dutyChartId);
+        const targetLower = dutyChartId.trim().toLowerCase();
+        return list.filter((c) =>
+          (c.dutyChartId && c.dutyChartId.trim().toLowerCase() === targetLower) ||
+          (c.examId && c.examId.trim().toLowerCase() === targetLower)
+        );
       }
       return list;
     } catch {
@@ -1043,14 +1284,14 @@ export const BillingService = {
     }
   },
 
-  getStaffClaimByToken(token: string): StaffClaimResponse | undefined {
-    const list = this.getStaffClaims();
+  getStaffClaimByToken(token: string, collegeId?: string): StaffClaimResponse | undefined {
+    const list = this.getStaffClaims(undefined, collegeId);
     const clean = token.trim();
     return list.find((c) => c.token === clean);
   },
 
-  getStaffClaimById(id: string): StaffClaimResponse | undefined {
-    const list = this.getStaffClaims();
+  getStaffClaimById(id: string, collegeId?: string): StaffClaimResponse | undefined {
+    const list = this.getStaffClaims(undefined, collegeId);
     return list.find((c) => c.id === id);
   },
 
@@ -1075,12 +1316,12 @@ export const BillingService = {
       const cpRate = Number(c.capRate) || rates.capAllowanceRate;
       const papers = hasPaperItems
         ? c.paperItems!.reduce(
-            (acc, it) =>
-              acc +
-              (Number(it.theoryCount ?? it.count) || 0) *
-                (Number(it.theoryRate ?? it.rate) || modRate),
-            0,
-          )
+          (acc, it) =>
+            acc +
+            (Number(it.theoryCount ?? it.count) || 0) *
+            (Number(it.theoryRate ?? it.rate) || modRate),
+          0,
+        )
         : (Number(c.paperCount) || 0) * modRate;
       const travel = (Number(c.travelDays) || 0) * travRate;
       const cap = (Number(c.capDays) || 0) * cpRate;
@@ -1089,11 +1330,13 @@ export const BillingService = {
       return { total, inWords: numberToWords(total) };
     }
 
+    const effectiveSr = Number(c.attendedSeniorSupDays) || Number(c.assignedSeniorSupDays) || 0;
+    const effectiveJr = Number(c.attendedJuniorSupDays) || Number(c.assignedJuniorSupDays) || 0;
     const sr =
-      (Number(c.attendedSeniorSupDays) || 0) *
+      effectiveSr *
       (Number(c.seniorSupRate) || rates.seniorSupRate);
     const jr =
-      (Number(c.attendedJuniorSupDays) || 0) *
+      effectiveJr *
       (Number(c.juniorSupRate) || rates.juniorSupRate);
 
     let paper =
@@ -1165,16 +1408,16 @@ export const BillingService = {
     const other = Number(c.otherAmount) || 0;
     const total = Math.round(
       sr +
-        jr +
-        paper +
-        tw +
-        practical +
-        oral +
-        projectOral +
-        meRemun +
-        owp +
-        tt +
-        other,
+      jr +
+      paper +
+      tw +
+      practical +
+      oral +
+      projectOral +
+      meRemun +
+      owp +
+      tt +
+      other,
     );
     return {
       total,
@@ -1182,37 +1425,50 @@ export const BillingService = {
     };
   },
 
-  saveStaffClaim(claim: StaffClaimResponse): StaffClaimResponse {
-    const list = this.getStaffClaims();
+  saveStaffClaim(claim: StaffClaimResponse, collegeId?: string): StaffClaimResponse {
+    const cid = getBillingCollegeId(collegeId || claim.collegeId);
+    const claimToSave = { ...claim, collegeId: cid };
+    const list = this.getStaffClaims(undefined, cid);
     const idx = list.findIndex(
       (c) =>
-        c.id === claim.id ||
-        (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId),
+        c.id === claimToSave.id ||
+        (c.staffId &&
+          claimToSave.staffId &&
+          c.staffId.toLowerCase() === claimToSave.staffId.toLowerCase() &&
+          ((claimToSave.dutyChartId && c.dutyChartId === claimToSave.dutyChartId) ||
+            (claimToSave.examId && c.examId === claimToSave.examId))),
     );
     if (idx >= 0) {
-      list[idx] = { ...list[idx], ...claim };
+      list[idx] = { ...list[idx], ...claimToSave };
     } else {
-      list.unshift(claim);
+      list.unshift(claimToSave);
     }
-    localStorage.setItem(STAFF_CLAIMS_KEY, JSON.stringify(list));
-    return claim;
+    localStorage.setItem(getScopedStorageKey(STAFF_CLAIMS_KEY, cid), JSON.stringify(list));
+    return claimToSave;
   },
 
-  saveStaffClaims(claims: StaffClaimResponse[]): StaffClaimResponse[] {
-    const list = this.getStaffClaims();
+  saveStaffClaims(claims: StaffClaimResponse[], collegeId?: string): StaffClaimResponse[] {
+    const cid = getBillingCollegeId(collegeId);
+    const list = this.getStaffClaims(undefined, cid);
     claims.forEach((claim) => {
+      const claimToSave = { ...claim, collegeId: cid };
       const idx = list.findIndex(
         (c) =>
-          c.id === claim.id ||
-          (c.staffId === claim.staffId && c.dutyChartId === claim.dutyChartId),
+          c.id === claimToSave.id ||
+          (c.token && claimToSave.token && c.token.trim() === claimToSave.token.trim()) ||
+          (c.staffId &&
+            claimToSave.staffId &&
+            c.staffId.toLowerCase() === claimToSave.staffId.toLowerCase() &&
+            ((claimToSave.dutyChartId && c.dutyChartId && c.dutyChartId.trim().toLowerCase() === claimToSave.dutyChartId.trim().toLowerCase()) ||
+              (claimToSave.examId && c.examId && c.examId.trim().toLowerCase() === claimToSave.examId.trim().toLowerCase()))),
       );
       if (idx >= 0) {
-        list[idx] = { ...list[idx], ...claim };
+        list[idx] = { ...list[idx], ...claimToSave };
       } else {
-        list.unshift(claim);
+        list.unshift(claimToSave);
       }
     });
-    localStorage.setItem(STAFF_CLAIMS_KEY, JSON.stringify(list));
+    localStorage.setItem(getScopedStorageKey(STAFF_CLAIMS_KEY, cid), JSON.stringify(list));
     return claims;
   },
 
@@ -1276,13 +1532,18 @@ export const BillingService = {
   approveClaimByAdmin(
     claimId: string,
     approvedBy: string,
+    collegeId?: string,
   ): { claim: StaffClaimResponse; bill: StaffBill } {
-    const claim = this.getStaffClaimById(claimId);
+    const claim = this.getStaffClaimById(claimId, collegeId);
     if (!claim) {
       throw new Error("Claim not found.");
     }
 
-    const billNo = claim.savedBillNo || this.getNextBillNo("STAFF");
+    const isMod = claim.isExternal || (claim.roleType || "").toLowerCase() === "moderator" || (claim.roleType || "").toLowerCase() === "external";
+    const billType = isMod ? "MOD" : "STAFF";
+    const expectedPrefix = isMod ? "MOD/" : "STF/";
+    const hasValidBillNo = claim.savedBillNo && claim.savedBillNo.startsWith(expectedPrefix);
+    const billNo = (hasValidBillNo && claim.savedBillNo) ? claim.savedBillNo : this.getNextBillNo(billType, collegeId);
     const approvedAt = new Date().toISOString();
 
     const { total, inWords } = this.calculateClaimTotal(claim);
@@ -1290,6 +1551,7 @@ export const BillingService = {
     // Update claim to APPROVED
     const updatedClaim: StaffClaimResponse = {
       ...claim,
+      collegeId: claim.collegeId || collegeId,
       status: "APPROVED",
       approvedAt,
       approvedBy: approvedBy || "Admin",
@@ -1297,15 +1559,18 @@ export const BillingService = {
       grandTotal: total,
       amountInWords: inWords,
     };
-    this.saveStaffClaim(updatedClaim);
+    this.saveStaffClaim(updatedClaim, collegeId);
 
     // Also create and save formal StaffBill record for records & printing
     const staffBill: StaffBill = {
       id: claim.savedBillId || claim.id,
+      collegeId: claim.collegeId || collegeId,
       billNo,
       date: new Date().toISOString().split("T")[0],
       ayid: claim.ayid,
       examTitle: claim.sessionName || claim.examTitle || "Semester Examination",
+      dutyChartId: claim.dutyChartId || undefined,
+      examId: claim.examId || undefined,
       staffId: claim.staffId,
       staffName: claim.staffName,
       department: claim.department,
@@ -1318,30 +1583,30 @@ export const BillingService = {
       claimId: claim.id,
       approvedAt,
 
-      seniorSupDays: claim.attendedSeniorSupDays,
-      seniorSupRate: claim.seniorSupRate,
+      seniorSupDays: claim.attendedSeniorSupDays || claim.assignedSeniorSupDays || 0,
+      seniorSupRate: claim.seniorSupRate || 250,
       seniorSupDates: claim.assignedSeniorSupDates,
-      seniorSupTotal: claim.attendedSeniorSupDays * claim.seniorSupRate,
+      seniorSupTotal: (claim.attendedSeniorSupDays || claim.assignedSeniorSupDays || 0) * (claim.seniorSupRate || 250),
 
-      juniorSupDays: claim.attendedJuniorSupDays,
-      juniorSupRate: claim.juniorSupRate,
+      juniorSupDays: claim.attendedJuniorSupDays || claim.assignedJuniorSupDays || 0,
+      juniorSupRate: claim.juniorSupRate || 150,
       juniorSupDates: claim.assignedJuniorSupDates,
-      juniorSupTotal: claim.attendedJuniorSupDays * claim.juniorSupRate,
+      juniorSupTotal: (claim.attendedJuniorSupDays || claim.assignedJuniorSupDays || 0) * (claim.juniorSupRate || 150),
 
       assessmentItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
           : claim.paperCount > 0
             ? [
-                {
-                  id: "assess-" + claim.id,
-                  subject: claim.paperSubject || "Theory Paper",
-                  semester: claim.paperSemester || "Sem-3",
-                  rate: claim.paperRate,
-                  count: claim.paperCount,
-                  total: claim.paperCount * claim.paperRate,
-                },
-              ]
+              {
+                id: "assess-" + claim.id,
+                subject: claim.paperSubject || "Theory Paper",
+                semester: claim.paperSemester || "Sem-3",
+                rate: claim.paperRate,
+                count: claim.paperCount,
+                total: claim.paperCount * claim.paperRate,
+              },
+            ]
             : [],
       assessmentTotal:
         claim.paperItems && claim.paperItems.length > 0
@@ -1351,180 +1616,180 @@ export const BillingService = {
       owpItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.practicalCount || it.owpCount || 0) > 0)
-              .map((it) => ({
-                id: "pr-" + it.id,
-                subject: it.subject || "Practical Exam",
-                semester: it.semester || "Sem-3",
-                rate: it.practicalRate || it.owpRate || claim.owpRate || 10,
-                count:
-                  it.practicalCount !== undefined
-                    ? it.practicalCount
-                    : it.owpCount || 0,
-                total:
-                  (it.practicalCount !== undefined
-                    ? it.practicalCount
-                    : it.owpCount || 0) *
-                  (it.practicalRate || it.owpRate || claim.owpRate || 10),
-              }))
+            .filter((it) => (it.practicalCount || it.owpCount || 0) > 0)
+            .map((it) => ({
+              id: "pr-" + it.id,
+              subject: it.subject || "Practical Exam",
+              semester: it.semester || "Sem-3",
+              rate: it.practicalRate || it.owpRate || claim.owpRate || 10,
+              count:
+                it.practicalCount !== undefined
+                  ? it.practicalCount
+                  : it.owpCount || 0,
+              total:
+                (it.practicalCount !== undefined
+                  ? it.practicalCount
+                  : it.owpCount || 0) *
+                (it.practicalRate || it.owpRate || claim.owpRate || 10),
+            }))
           : claim.owpCount > 0
             ? [
-                {
-                  id: "owp-" + claim.id,
-                  subject: claim.owpSubject || "Practical Exam",
-                  semester: claim.owpSemester || "Sem-3",
-                  rate: claim.owpRate,
-                  count: claim.owpCount,
-                  total: claim.owpCount * claim.owpRate,
-                },
-              ]
+              {
+                id: "owp-" + claim.id,
+                subject: claim.owpSubject || "Practical Exam",
+                semester: claim.owpSemester || "Sem-3",
+                rate: claim.owpRate,
+                count: claim.owpCount,
+                total: claim.owpCount * claim.owpRate,
+              },
+            ]
             : [],
       owpTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) =>
-                acc +
-                (it.practicalCount !== undefined
-                  ? it.practicalCount
-                  : it.owpCount || 0) *
-                  (it.practicalRate || it.owpRate || claim.owpRate || 10),
-              0,
-            )
+            (acc, it) =>
+              acc +
+              (it.practicalCount !== undefined
+                ? it.practicalCount
+                : it.owpCount || 0) *
+              (it.practicalRate || it.owpRate || claim.owpRate || 10),
+            0,
+          )
           : claim.owpCount * claim.owpRate,
 
       oralItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.oralCount || 0) > 0)
-              .map((it) => ({
-                id: "oral-" + it.id,
-                subject: it.subject || "Oral Exam",
-                semester: it.semester || "Sem-3",
-                rate: it.oralRate || it.owpRate || claim.owpRate || 10,
-                count: it.oralCount || 0,
-                total:
-                  (it.oralCount || 0) *
-                  (it.oralRate || it.owpRate || claim.owpRate || 10),
-              }))
+            .filter((it) => (it.oralCount || 0) > 0)
+            .map((it) => ({
+              id: "oral-" + it.id,
+              subject: it.subject || "Oral Exam",
+              semester: it.semester || claim.paperSemester || "",
+              rate: it.oralRate || it.owpRate || claim.owpRate || 10,
+              count: it.oralCount || 0,
+              total:
+                (it.oralCount || 0) *
+                (it.oralRate || it.owpRate || claim.owpRate || 10),
+            }))
           : [],
       oralTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) =>
-                acc +
-                (it.oralCount || 0) *
-                  (it.oralRate || it.owpRate || claim.owpRate || 10),
-              0,
-            )
+            (acc, it) =>
+              acc +
+              (it.oralCount || 0) *
+              (it.oralRate || it.owpRate || claim.owpRate || 10),
+            0,
+          )
           : 0,
 
       projectOralItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.projectOralCount || 0) > 0)
-              .map((it) => ({
-                id: "proj-oral-" + it.id,
-                subject: it.subject || "Project Oral",
-                semester: it.semester || "Sem-8",
-                rate: it.projectOralRate || 25,
-                count: it.projectOralCount || 0,
-                total: (it.projectOralCount || 0) * (it.projectOralRate || 25),
-              }))
+            .filter((it) => (it.projectOralCount || 0) > 0)
+            .map((it) => ({
+              id: "proj-oral-" + it.id,
+              subject: it.subject || "Project Oral",
+              semester: it.semester || claim.paperSemester || "",
+              rate: it.projectOralRate || 25,
+              count: it.projectOralCount || 0,
+              total: (it.projectOralCount || 0) * (it.projectOralRate || 25),
+            }))
           : [],
       projectOralTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) =>
-                acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
-              0,
-            )
+            (acc, it) =>
+              acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
+            0,
+          )
           : 0,
 
       meItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.meCount || 0) > 0)
-              .map((it) => ({
-                id: "me-" + it.id,
-                subject: it.subject || "Remuneration for M.E.",
-                semester: it.semester || "M.E.",
-                rate: it.meRate || 100,
-                count: it.meCount || 0,
-                total: (it.meCount || 0) * (it.meRate || 100),
-              }))
+            .filter((it) => (it.meCount || 0) > 0)
+            .map((it) => ({
+              id: "me-" + it.id,
+              subject: it.subject || "Remuneration for M.E.",
+              semester: it.semester || claim.paperSemester || "",
+              rate: it.meRate || 100,
+              count: it.meCount || 0,
+              total: (it.meCount || 0) * (it.meRate || 100),
+            }))
           : [],
       meTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
-              0,
-            )
+            (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
+            0,
+          )
           : 0,
 
       twItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.twCount || 0) > 0)
-              .map((it) => ({
-                id: "tw-" + it.id,
-                subject: it.subject || "Term Work",
-                semester: it.semester || "Sem-3",
-                rate: it.twRate || claim.twRate || 6,
-                count: it.twCount || 0,
-                total: (it.twCount || 0) * (it.twRate || claim.twRate || 6),
-              }))
+            .filter((it) => (it.twCount || 0) > 0)
+            .map((it) => ({
+              id: "tw-" + it.id,
+              subject: it.subject || claim.twSubject || "",
+              semester: it.semester || claim.paperSemester || "",
+              rate: it.twRate || claim.twRate || 6,
+              count: it.twCount || 0,
+              total: (it.twCount || 0) * (it.twRate || claim.twRate || 6),
+            }))
           : claim.twCount > 0
             ? [
-                {
-                  id: "tw-" + claim.id,
-                  subject: claim.twSubject || "Term Work",
-                  semester: "Sem-3",
-                  rate: claim.twRate,
-                  count: claim.twCount,
-                  total: claim.twCount * claim.twRate,
-                },
-              ]
+              {
+                id: "tw-" + claim.id,
+                subject: claim.twSubject || "",
+                semester: claim.paperSemester || "",
+                rate: claim.twRate,
+                count: claim.twCount,
+                total: claim.twCount * claim.twRate,
+              },
+            ]
             : [],
       twTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) =>
-                acc + (it.twCount || 0) * (it.twRate || claim.twRate || 6),
-              0,
-            )
+            (acc, it) =>
+              acc + (it.twCount || 0) * (it.twRate || claim.twRate || 6),
+            0,
+          )
           : claim.twCount * claim.twRate,
 
       ttItems:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter((it) => (it.ttCount || 0) > 0)
-              .map((it) => ({
-                id: "tt-" + it.id,
-                subject: it.subject || "Internal Test",
-                semester: it.semester || "Sem-3",
-                rate: it.ttRate || claim.ttRate || 4,
-                count: it.ttCount || 0,
-                total: (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
-              }))
+            .filter((it) => (it.ttCount || 0) > 0)
+            .map((it) => ({
+              id: "tt-" + it.id,
+              subject: it.subject || claim.ttSubject || "",
+              semester: it.semester || claim.paperSemester || "",
+              rate: it.ttRate || claim.ttRate || 4,
+              count: it.ttCount || 0,
+              total: (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
+            }))
           : claim.ttCount > 0
             ? [
-                {
-                  id: "tt-" + claim.id,
-                  subject: claim.ttSubject || "Internal Test",
-                  semester: "Sem-3",
-                  rate: claim.ttRate,
-                  count: claim.ttCount,
-                  total: claim.ttCount * claim.ttRate,
-                },
-              ]
+              {
+                id: "tt-" + claim.id,
+                subject: claim.ttSubject || "",
+                semester: claim.paperSemester || "",
+                rate: claim.ttRate,
+                count: claim.ttCount,
+                total: claim.ttCount * claim.ttRate,
+              },
+            ]
             : [],
       ttTotal:
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems.reduce(
-              (acc, it) =>
-                acc + (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
-              0,
-            )
+            (acc, it) =>
+              acc + (it.ttCount || 0) * (it.ttRate || claim.ttRate || 4),
+            0,
+          )
           : claim.ttCount * claim.ttRate,
 
       otherDescription: claim.otherDescription,
@@ -1535,57 +1800,58 @@ export const BillingService = {
       createdAt: approvedAt,
     };
 
-    this.saveStaffBill(staffBill);
+    this.saveStaffBill(staffBill, collegeId);
 
     if (claim.roleType === "moderator" || claim.roleType === "external") {
-      const rates = this.getBillingRates();
+      const rates = this.getBillingRates(collegeId);
       const modRate = Number(claim.paperRate) || rates.moderationRate;
       const modItems: BillItem[] =
         claim.paperItems && claim.paperItems.length > 0
           ? claim.paperItems
-              .filter(
-                (it) =>
-                  (Number(it.theoryCount ?? it.count) || 0) > 0 || it.subject,
-              )
-              .map((it) => {
-                const cnt = Number(it.theoryCount ?? it.count) || 0;
-                const r = Number(it.theoryRate ?? it.rate) || modRate;
-                return {
-                  id: it.id || "mod-" + claim.id,
-                  subject:
-                    it.subject || claim.paperSubject || "Moderation Work",
-                  semester: it.semester || claim.paperSemester || "Sem-3",
-                  rate: r,
-                  count: cnt,
-                  total: cnt * r,
-                };
-              })
+            .filter(
+              (it) =>
+                (Number(it.theoryCount ?? it.count) || 0) > 0 || it.subject,
+            )
+            .map((it) => {
+              const cnt = Number(it.theoryCount ?? it.count) || 0;
+              const r = Number(it.theoryRate ?? it.rate) || modRate;
+              return {
+                id: it.id || "mod-" + claim.id,
+                subject:
+                  it.subject || claim.paperSubject || "",
+                semester: it.semester || claim.paperSemester || "",
+                rate: r,
+                count: cnt,
+                total: cnt * r,
+              };
+            })
           : claim.paperCount > 0
             ? [
-                {
-                  id: "mod-" + claim.id,
-                  subject: claim.paperSubject || "Theory Paper",
-                  semester: claim.paperSemester || "Sem-3",
-                  rate: modRate,
-                  count: claim.paperCount,
-                  total: claim.paperCount * modRate,
-                },
-              ]
+              {
+                id: "mod-" + claim.id,
+                subject: claim.paperSubject || "",
+                semester: claim.paperSemester || "",
+                rate: modRate,
+                count: claim.paperCount,
+                total: claim.paperCount * modRate,
+              },
+            ]
             : [];
 
       const modBill: ModeratorBill = {
         id: claim.savedBillId || claim.id,
+        collegeId: claim.collegeId || collegeId,
         billNo,
         date: new Date().toISOString().split("T")[0],
         ayid: claim.ayid,
-        examTitle:
-          claim.sessionName || claim.examTitle || "Semester Examination",
+        examTitle: claim.sessionName || claim.examTitle || "",
+        dutyChartId: claim.dutyChartId || undefined,
+        examId: claim.examId || undefined,
         moderatorName: claim.staffName,
         moderatorType: claim.roleType === "external" ? "external" : "internal",
-        collegeName:
-          claim.visitingCollegeName || claim.collegeName || "Pharmacy College",
+        collegeName: claim.visitingCollegeName || claim.collegeName || "",
         city: claim.city || "",
-        branch: claim.department || "Exam Cell",
+        branch: claim.department || "",
         preparedBy: approvedBy || "Exam Office",
         bankAccNo: claim.bankAccNo,
         bankName: claim.bankName,
@@ -1595,47 +1861,47 @@ export const BillingService = {
         travelItems:
           claim.travelDays && claim.travelDays > 0
             ? [
-                {
-                  id: "t-" + claim.id,
-                  description: "Travel Allowance (Conveyance)",
-                  rate: claim.travelRate || 200,
-                  days: claim.travelDays,
-                  total: (claim.travelDays || 0) * (claim.travelRate || 200),
-                },
-              ]
+              {
+                id: "t-" + claim.id,
+                description: "Travel Allowance (Conveyance)",
+                rate: claim.travelRate || 200,
+                days: claim.travelDays,
+                total: (claim.travelDays || 0) * (claim.travelRate || 200),
+              },
+            ]
             : [],
         travelTotal: (claim.travelDays || 0) * (claim.travelRate || 200),
         capItems:
           claim.capDays && claim.capDays > 0
             ? [
-                {
-                  id: "c-" + claim.id,
-                  description: "Central Assessment Program (CAP) Allowance",
-                  rate: claim.capRate || 175,
-                  days: claim.capDays,
-                  total: (claim.capDays || 0) * (claim.capRate || 175),
-                },
-              ]
+              {
+                id: "c-" + claim.id,
+                description: "Central Assessment Program (CAP) Allowance",
+                rate: claim.capRate || 175,
+                days: claim.capDays,
+                total: (claim.capDays || 0) * (claim.capRate || 175),
+              },
+            ]
             : [],
         capTotal: (claim.capDays || 0) * (claim.capRate || 175),
         otherItems:
           claim.otherAmount && claim.otherAmount > 0
             ? [
-                {
-                  id: "o-" + claim.id,
-                  description: claim.otherDescription || "Other Allowances",
-                  rate: claim.otherAmount,
-                  days: 1,
-                  total: claim.otherAmount,
-                },
-              ]
+              {
+                id: "o-" + claim.id,
+                description: claim.otherDescription || "Other Allowances",
+                rate: claim.otherAmount,
+                days: 1,
+                total: claim.otherAmount,
+              },
+            ]
             : [],
         otherTotal: claim.otherAmount || 0,
         grandTotal: total,
         amountInWords: inWords,
         createdAt: approvedAt,
       };
-      this.saveModeratorBill(modBill);
+      this.saveModeratorBill(modBill, collegeId);
     }
 
     return { claim: updatedClaim, bill: staffBill };
@@ -1669,7 +1935,7 @@ export const BillingService = {
       }),
     );
 
-    return {
+    const res: StaffClaimResponse = {
       id: String(apiClaim.id),
       token: apiClaim.token || "",
       dutyChartId: apiClaim.dutyChartId ? String(apiClaim.dutyChartId) : "",
@@ -1763,22 +2029,93 @@ export const BillingService = {
       remarks: apiClaim.remarks,
       adminRemarks: apiClaim.adminRemarks,
       priceSetId: apiClaim.priceSetId ? String(apiClaim.priceSetId) : undefined,
+      priceSetName: apiClaim.priceSetName || undefined,
       showPricingToStaff: apiClaim.showPricingToStaff ?? true,
     };
+
+    // If priceSetId or priceSetName is missing or rates need matching, resolve against known price sets
+    try {
+      const availableSets = this.getPriceSets();
+      const sr = Number(res.seniorSupRate) || 0;
+      const jr = Number(res.juniorSupRate) || 0;
+      const pr = Number(res.paperRate) || 0;
+
+      let resolvedMatch: BillingPriceSet | undefined;
+
+      // 1. If explicit rates exist, find by rate
+      if (sr > 0 || jr > 0) {
+        resolvedMatch = availableSets.find((s) => {
+          const supMatch = (sr === 0 || s.seniorSupRate === sr) && (jr === 0 || s.juniorSupRate === jr);
+          if (!supMatch) return false;
+          if (pr > 0 && s.theoryAssessmentRate && s.moderationRate) {
+            return s.theoryAssessmentRate === pr || s.moderationRate === pr;
+          }
+          return true;
+        });
+      }
+
+      // 2. If not matched by rate, match by ID
+      if (!resolvedMatch && res.priceSetId) {
+        const idLower = String(res.priceSetId).trim().toLowerCase();
+        resolvedMatch = availableSets.find(
+          (s) =>
+            s.id?.toLowerCase() === idLower ||
+            (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+            (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+            (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+        );
+      }
+
+      // 3. Match by Name
+      if (!resolvedMatch && res.priceSetName) {
+        const nameLower = res.priceSetName.trim().toLowerCase();
+        resolvedMatch = availableSets.find(
+          (s) => s.name?.trim().toLowerCase() === nameLower
+        );
+      }
+
+      if (resolvedMatch) {
+        res.priceSetId = resolvedMatch.id;
+        res.priceSetName = resolvedMatch.name;
+        res.showPricingToStaff = resolvedMatch.showPricingToStaff;
+      }
+    } catch {
+      // Fallback
+    }
+
+    if (!res.grandTotal || res.grandTotal <= 0) {
+      const calc = this.calculateClaimTotal(res);
+      if (calc.total > 0) {
+        res.grandTotal = calc.total;
+        res.amountInWords = calc.inWords;
+      }
+    }
+
+    return res;
   },
 
   async fetchClaimsFromApi(
     dutyChartId?: string,
+    collegeId?: string,
+    ayid?: string,
   ): Promise<StaffClaimResponse[]> {
+    const cid = getBillingCollegeId(collegeId);
     try {
-      const params = dutyChartId ? { dutyChartId } : {};
+      const params: Record<string, string> = {};
+      if (dutyChartId) params.dutyChartId = dutyChartId;
+      if (cid && cid !== "global") params.collegeId = cid;
+      if (ayid) params.ayid = ayid;
+
       const response = await apiClient.get<StaffClaimResponse[]>(
         "/Billing/claims",
         { params },
       );
       if (response.data && Array.isArray(response.data)) {
-        const mapped = response.data.map((c) => this.mapApiClaimToResponse(c));
-        this.saveStaffClaims(mapped);
+        const mapped = response.data.map((c) => ({
+          ...this.mapApiClaimToResponse(c),
+          collegeId: cid,
+        }));
+        this.saveStaffClaims(mapped, cid);
         return mapped;
       }
     } catch (err) {
@@ -1787,7 +2124,7 @@ export const BillingService = {
         err,
       );
     }
-    return this.getStaffClaims(dutyChartId);
+    return this.getStaffClaims(dutyChartId, cid);
   },
 
   async submitClaimToApi(
@@ -1843,6 +2180,15 @@ export const BillingService = {
         `/Billing/claims/submit/${encodeURIComponent(token.trim())}`,
         {
           claim: {
+            priceSetId:
+              this.resolvePriceSetGuid(fullClaim.priceSetId) ||
+              toNullableGuid(fullClaim.priceSetId) ||
+              undefined,
+            seniorSupRate: fullClaim.seniorSupRate || undefined,
+            juniorSupRate: fullClaim.juniorSupRate || undefined,
+            travelRate: fullClaim.travelRate || undefined,
+            capRate: fullClaim.capRate || undefined,
+            showPricingToStaff: fullClaim.showPricingToStaff,
             leaveDays: fullClaim.leaveDays || 0,
             leaveDatesAndReason: fullClaim.leaveDatesAndReason || "",
             attendedSeniorSupDays: fullClaim.attendedSeniorSupDays || 0,
@@ -1937,6 +2283,24 @@ export const BillingService = {
         `/Billing/claims/${claimId}`,
         {
           claim: {
+            id: toNullableGuid(fullClaim.id) || toNullableGuid(claimId) || undefined,
+            collegeId: toNullableGuid(fullClaim.collegeId) || undefined,
+            token: fullClaim.token || undefined,
+            dutyChartId: toNullableGuid(fullClaim.dutyChartId) || undefined,
+            staffId: toNullableGuid(fullClaim.staffId) || undefined,
+            ayid: toNullableGuid(fullClaim.ayid) || undefined,
+            priceSetId:
+              this.resolvePriceSetGuid(fullClaim.priceSetId) ||
+              toNullableGuid(fullClaim.priceSetId) ||
+              undefined,
+            sessionName: fullClaim.sessionName || undefined,
+            status: fullClaim.status || "SUBMITTED",
+            showPricingToStaff: fullClaim.showPricingToStaff ?? true,
+            employeeCode: fullClaim.employeeCode || "",
+            department: fullClaim.department || "",
+            designation: fullClaim.designation || "",
+            email: fullClaim.email || "",
+            phone: fullClaim.phone || "",
             staffName: fullClaim.staffName,
             roleType: fullClaim.roleType || "supervisor",
             isExternal: !!fullClaim.isExternal,
@@ -1957,6 +2321,16 @@ export const BillingService = {
             bankAccNo: fullClaim.bankAccNo || "",
             bankName: fullClaim.bankName || "",
             ifscCode: fullClaim.ifscCode || "",
+            paperCount: Number(fullClaim.paperCount) || 0,
+            paperSubject: fullClaim.paperSubject || "",
+            paperSemester: fullClaim.paperSemester || "Sem-3",
+            twCount: Number(fullClaim.twCount) || 0,
+            practicalCount: Number(fullClaim.practicalCount) || 0,
+            oralCount: Number(fullClaim.oralCount) || 0,
+            projectOralCount: Number(fullClaim.projectOralCount) || 0,
+            meCount: Number(fullClaim.meCount) || 0,
+            owpCount: Number(fullClaim.owpCount) || 0,
+            ttCount: Number(fullClaim.ttCount) || 0,
             adminRemarks: fullClaim.adminRemarks || "",
           },
           paperItems,
@@ -1980,6 +2354,7 @@ export const BillingService = {
     claimId: string,
     approvedBy?: string,
     appUrl?: string,
+    collegeId?: string,
   ): Promise<{ claim: StaffClaimResponse; bill: StaffBill }> {
     try {
       const approver = encodeURIComponent(approvedBy || "Admin");
@@ -1989,32 +2364,93 @@ export const BillingService = {
       );
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
-        this.saveStaffClaim(mapped);
-        const { bill } = this.approveClaimByAdmin(
+        const { claim: localApproved, bill } = this.approveClaimByAdmin(
           claimId,
           approvedBy || "Admin",
+          collegeId,
         );
-        return { claim: mapped, bill };
+
+        // Ensure database-assigned official bill number strictly takes precedence over local counter
+        const officialBillNo = mapped.savedBillNo || bill.billNo || localApproved.savedBillNo || "";
+        bill.billNo = officialBillNo;
+        this.saveStaffBill(bill, collegeId);
+
+        const finalApproved: StaffClaimResponse = {
+          ...localApproved,
+          ...mapped,
+          collegeId: mapped.collegeId || localApproved.collegeId || collegeId,
+          // Retain local duties, paper items, counts, rates, and attendance if API response lacked them:
+          paperItems: (mapped.paperItems && mapped.paperItems.length > 0)
+            ? mapped.paperItems
+            : (localApproved.paperItems || []),
+          attendedSeniorSupDays: mapped.attendedSeniorSupDays || localApproved.attendedSeniorSupDays || localApproved.assignedSeniorSupDays || 0,
+          attendedJuniorSupDays: mapped.attendedJuniorSupDays || localApproved.attendedJuniorSupDays || localApproved.assignedJuniorSupDays || 0,
+          assignedSeniorSupDays: mapped.assignedSeniorSupDays || localApproved.assignedSeniorSupDays || 0,
+          assignedJuniorSupDays: mapped.assignedJuniorSupDays || localApproved.assignedJuniorSupDays || 0,
+          assignedSeniorSupDates: mapped.assignedSeniorSupDates || localApproved.assignedSeniorSupDates || "",
+          assignedJuniorSupDates: mapped.assignedJuniorSupDates || localApproved.assignedJuniorSupDates || "",
+          seniorSupRate: mapped.seniorSupRate || localApproved.seniorSupRate || 250,
+          juniorSupRate: mapped.juniorSupRate || localApproved.juniorSupRate || 150,
+          paperCount: mapped.paperCount || localApproved.paperCount || 0,
+          paperRate: mapped.paperRate || localApproved.paperRate || 16,
+          paperSubject: mapped.paperSubject || localApproved.paperSubject || "",
+          paperSemester: mapped.paperSemester || localApproved.paperSemester || "Sem-3",
+          twCount: mapped.twCount || localApproved.twCount || 0,
+          twRate: mapped.twRate || localApproved.twRate || 6,
+          practicalCount: mapped.practicalCount ?? localApproved.practicalCount ?? 0,
+          practicalRate: mapped.practicalRate || localApproved.practicalRate || 10,
+          oralCount: mapped.oralCount || localApproved.oralCount || 0,
+          oralRate: mapped.oralRate || localApproved.oralRate || 10,
+          projectOralCount: mapped.projectOralCount || localApproved.projectOralCount || 0,
+          projectOralRate: mapped.projectOralRate || localApproved.projectOralRate || 25,
+          meCount: mapped.meCount || localApproved.meCount || 0,
+          meRate: mapped.meRate || localApproved.meRate || 100,
+          owpCount: mapped.owpCount || localApproved.owpCount || 0,
+          owpRate: mapped.owpRate || localApproved.owpRate || 10,
+          ttCount: mapped.ttCount || localApproved.ttCount || 0,
+          ttRate: mapped.ttRate || localApproved.ttRate || 4,
+          travelDays: mapped.travelDays || localApproved.travelDays || 0,
+          travelRate: mapped.travelRate || localApproved.travelRate || 200,
+          travelDates: mapped.travelDates || localApproved.travelDates || "",
+          capDays: mapped.capDays || localApproved.capDays || 0,
+          capRate: mapped.capRate || localApproved.capRate || 175,
+          otherAmount: mapped.otherAmount || localApproved.otherAmount || 0,
+          otherDescription: mapped.otherDescription || localApproved.otherDescription || "",
+          bankAccNo: mapped.bankAccNo || localApproved.bankAccNo || "",
+          bankName: mapped.bankName || localApproved.bankName || "",
+          ifscCode: mapped.ifscCode || localApproved.ifscCode || "",
+          status: "APPROVED",
+          savedBillNo: officialBillNo,
+          grandTotal:
+            localApproved.grandTotal && localApproved.grandTotal > 0
+              ? localApproved.grandTotal
+              : mapped.grandTotal,
+          amountInWords: localApproved.amountInWords || mapped.amountInWords,
+        };
+        this.saveStaffClaim(finalApproved, collegeId);
+        return { claim: finalApproved, bill };
       }
     } catch (err) {
       console.warn("Could not approve claim via API, approving locally:", err);
     }
 
-    return this.approveClaimByAdmin(claimId, approvedBy || "Admin");
+    return this.approveClaimByAdmin(claimId, approvedBy || "Admin", collegeId);
   },
 
   async saveClaimsToApi(
     claims: StaffClaimResponse[],
+    collegeId?: string,
   ): Promise<StaffClaimResponse[]> {
     if (!claims || claims.length === 0) return [];
+    const cid = getBillingCollegeId(collegeId);
 
     const mappedClaims = claims.map((c) => {
       const validId = toNullableGuid(c.id) || ensureValidGuid();
       const items = (c.paperItems || []).map((it) => ({
         id: ensureValidGuid(it.id),
         claimId: validId,
-        subjectName: it.subject || "",
-        semester: it.semester || "Sem-3",
+        subjectName: (it.subject || (it as unknown as { subjectName?: string }).subjectName || "Theory Paper").slice(0, 150),
+        semester: (it.semester || "Sem-3").slice(0, 30),
         theoryCount: Number(it.theoryCount ?? it.count) || 0,
         theoryRate: Number(it.theoryRate ?? it.rate) || 16,
         twCount: Number(it.twCount) || 0,
@@ -2034,54 +2470,67 @@ export const BillingService = {
         owpRate: Number(it.owpRate) || 10,
         ttCount: Number(it.ttCount) || 0,
         ttRate: Number(it.ttRate) || 4,
-        itemSubtotal: Number(it.total) || 0,
+        itemSubtotal: Number((it as unknown as { itemSubtotal?: number }).itemSubtotal ?? it.total) || 0,
       }));
 
       return {
         id: validId,
-        token: c.token,
+        collegeId: toNullableGuid(c.collegeId || (cid !== "global" ? cid : null)),
+        token: (c.token && c.token.trim()) ? c.token.trim().slice(0, 100) : BillingService.generateClaimToken(),
         dutyChartId: toNullableGuid(c.dutyChartId),
         staffId: toNullableGuid(c.staffId),
-        priceSetId: toNullableGuid(c.priceSetId),
+        priceSetId: this.resolvePriceSetGuid(c.priceSetId, cid) || toNullableGuid(c.priceSetId),
         ayid: toNullableGuid(c.ayid),
-        sessionName: c.sessionName || "Semester Examination",
-        staffName: c.staffName || "",
-        employeeCode: c.employeeCode || "",
-        department: c.department || "",
-        designation: c.designation || "",
-        email: c.email || "",
-        phone: c.phone || "",
-        roleType: c.roleType || "supervisor",
+        sessionName: (c.sessionName || "Semester Examination").slice(0, 150),
+        staffName: (c.staffName || "").slice(0, 200),
+        employeeCode: (c.employeeCode || "").slice(0, 50),
+        department: (c.department || "").slice(0, 100),
+        designation: (c.designation || "").slice(0, 100),
+        email: (c.email || "").slice(0, 150),
+        phone: c.phone?.trim() ? c.phone.trim().slice(0, 30) : null,
+        roleType: (c.roleType || "supervisor").slice(0, 30),
         isExternal: !!c.isExternal,
-        visitingCollegeName: c.visitingCollegeName || "",
-        city: c.city || "",
-        leaveDays: c.leaveDays || 0,
-        leaveDatesAndReason: c.leaveDatesAndReason || "",
-        assignedSeniorSupDays: c.assignedSeniorSupDays || 0,
-        attendedSeniorSupDays: c.attendedSeniorSupDays || 0,
-        seniorSupRate: c.seniorSupRate || 250,
-        assignedJuniorSupDays: c.assignedJuniorSupDays || 0,
-        attendedJuniorSupDays: c.attendedJuniorSupDays || 0,
-        juniorSupRate: c.juniorSupRate || 150,
-        travelDays: c.travelDays || 0,
-        travelRate: c.travelRate || 200,
-        capDays: c.capDays || 0,
-        capRate: c.capRate || 175,
-        otherAmount: c.otherAmount || 0,
-        otherDescription: c.otherDescription || "",
-        bankAccNo: c.bankAccNo || "",
-        bankName: c.bankName || "",
-        ifscCode: c.ifscCode || "",
-        status: c.status || "NOT_SENT",
-        sentAt: c.sentAt,
-        submittedAt: c.submittedAt,
-        approvedAt: c.approvedAt,
-        approvedBy: c.approvedBy,
-        savedBillNo: c.savedBillNo,
-        remarks: c.remarks,
-        adminRemarks: c.adminRemarks,
-        grandTotal: c.grandTotal || 0,
-        amountInWords: c.amountInWords || "",
+        visitingCollegeName: c.visitingCollegeName ? c.visitingCollegeName.slice(0, 200) : null,
+        city: c.city ? c.city.slice(0, 100) : null,
+        assignedSeniorSupDays: Number(c.assignedSeniorSupDays) || 0,
+        attendedSeniorSupDays: Number(c.attendedSeniorSupDays) || 0,
+        seniorSupRate: Number(c.seniorSupRate) || 250,
+        assignedSeniorSupDates: c.assignedSeniorSupDates ? c.assignedSeniorSupDates.slice(0, 200) : null,
+        assignedJuniorSupDays: Number(c.assignedJuniorSupDays) || 0,
+        attendedJuniorSupDays: Number(c.attendedJuniorSupDays) || 0,
+        juniorSupRate: Number(c.juniorSupRate) || 150,
+        assignedJuniorSupDates: c.assignedJuniorSupDates ? c.assignedJuniorSupDates.slice(0, 200) : null,
+        travelDays: Number(c.travelDays) || 0,
+        travelRate: Number(c.travelRate) || 200,
+        travelDates: c.travelDates ? c.travelDates.slice(0, 200) : null,
+        capDays: Number(c.capDays) || 0,
+        capRate: Number(c.capRate) || 175,
+        otherAmount: Number(c.otherAmount) || 0,
+        otherDescription: c.otherDescription ? c.otherDescription.slice(0, 500) : null,
+        bankAccNo: (c.bankAccNo || "").slice(0, 50),
+        bankName: (c.bankName || "").slice(0, 100),
+        ifscCode: (c.ifscCode || "").slice(0, 30),
+        status: (c.status || "NOT_SENT").slice(0, 30),
+        sentAt: toNullableDate(c.sentAt),
+        submittedAt: toNullableDate(c.submittedAt),
+        approvedAt: toNullableDate(c.approvedAt),
+        approvedBy: c.approvedBy ? c.approvedBy.slice(0, 100) : null,
+        savedBillNo: c.savedBillNo ? c.savedBillNo.slice(0, 50) : null,
+        remarks: c.remarks ? c.remarks.slice(0, 500) : null,
+        adminRemarks: c.adminRemarks ? c.adminRemarks.slice(0, 500) : null,
+        paperCount: Number(c.paperCount) || 0,
+        paperSubject: c.paperSubject || "",
+        paperSemester: c.paperSemester || "Sem-3",
+        twCount: Number(c.twCount) || 0,
+        practicalCount: Number(c.practicalCount) || 0,
+        oralCount: Number(c.oralCount) || 0,
+        projectOralCount: Number(c.projectOralCount) || 0,
+        meCount: Number(c.meCount) || 0,
+        owpCount: Number(c.owpCount) || 0,
+        ttCount: Number(c.ttCount) || 0,
+        showPricingToStaff: c.showPricingToStaff !== undefined ? c.showPricingToStaff : true,
+        grandTotal: Number(c.grandTotal) || 0,
+        amountInWords: (c.amountInWords || "").slice(0, 300),
         paperItems: items,
       };
     });
@@ -2092,16 +2541,28 @@ export const BillingService = {
         mappedClaims,
       );
       if (response.data && Array.isArray(response.data)) {
-        const saved = response.data.map((c) => this.mapApiClaimToResponse(c));
-        this.saveStaffClaims(saved);
+        const saved = response.data.map((c) => ({
+          ...this.mapApiClaimToResponse(c),
+          collegeId: cid,
+        }));
+        this.saveStaffClaims(saved, cid);
         return saved;
       }
     } catch (err) {
-      console.warn("Could not batch save claims to API, saved locally:", err);
+      const errMsg = getBillingErrorMessage(err);
+      console.warn("Could not batch save claims to API, saved locally:", errMsg, err);
     }
 
-    this.saveStaffClaims(claims);
+    this.saveStaffClaims(claims, cid);
     return claims;
+  },
+
+  getBillingAppUrl(): string {
+    return getBillingAppUrl();
+  },
+
+  getBillingErrorMessage(err: unknown, fallback?: string): string {
+    return getBillingErrorMessage(err, fallback);
   },
 
   // Claim Portal & OTP methods (backend contracts)
@@ -2333,6 +2794,61 @@ export const BillingService = {
     }
   },
 
+  async sendApprovedBillEmail(
+    claimIdOrToken: string,
+    email?: string,
+    appUrl?: string,
+    staffName?: string,
+  ): Promise<ClaimEmailResult> {
+    const cleanId = (claimIdOrToken || "").trim();
+    const isGuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        cleanId
+      );
+    const resolvedUrl = appUrl || getBillingAppUrl();
+
+    try {
+      const response = await apiClient.post<{
+        Success?: boolean;
+        success?: boolean;
+        Message?: string;
+        message?: string;
+      }>(
+        `/Billing/claims/${encodeURIComponent(cleanId)}/send-approved-email`,
+        {
+          Email: email || null,
+          AppUrl: resolvedUrl,
+        }
+      );
+      return {
+        Success: response.data?.Success ?? response.data?.success ?? true,
+        Message:
+          response.data?.Message ??
+          response.data?.message ??
+          "Approved bill email sent successfully.",
+      };
+    } catch (err: any) {
+      if (err?.response?.status === 404) {
+        console.info(
+          "send-approved-email route returned 404; falling back to universal send-claim-email endpoint."
+        );
+        return this.sendClaimEmail(
+          isGuid ? cleanId : null,
+          !isGuid ? cleanId : null,
+          resolvedUrl,
+          email || null,
+          staffName || null
+        );
+      }
+      const errMsg = getBillingErrorMessage(
+        err,
+        "Failed to send approved bill email"
+      );
+      console.warn("Could not send approved bill email via API:", errMsg, err);
+      return { Success: false, Message: errMsg };
+    }
+  },
+
   async sendBatchClaimEmails(
     tokens: string[],
     appUrl: string,
@@ -2508,16 +3024,16 @@ export const BillingService = {
         (c.twCount || 0) * (c.twRate || 6) + (c.ttCount || 0) * (c.ttRate || 4);
       const projectOralAmt = c.paperItems
         ? c.paperItems.reduce(
-            (acc, it) =>
-              acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
-            0,
-          )
+          (acc, it) =>
+            acc + (it.projectOralCount || 0) * (it.projectOralRate || 25),
+          0,
+        )
         : 0;
       const meAmt = c.paperItems
         ? c.paperItems.reduce(
-            (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
-            0,
-          )
+          (acc, it) => acc + (it.meCount || 0) * (it.meRate || 100),
+          0,
+        )
         : 0;
 
       const statusLabel =

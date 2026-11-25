@@ -799,7 +799,7 @@ function renderModeratorBillSheet(bill: ModeratorBill, college: CollegePrintInfo
         </div>
 
         <div>
-          <b>College Name:</b> <span class="border-val">${escapeHtml(bill.collegeName || "Self College")}</span>
+          <b>College Name:</b> <span class="border-val">${escapeHtml(bill.collegeName || "")}</span>
           ${bill.city ? `<span style="font-size:11.5px;color:#555;">(${escapeHtml(bill.city)})</span>` : ""}
         </div>
         <div class="right">
@@ -807,7 +807,7 @@ function renderModeratorBillSheet(bill: ModeratorBill, college: CollegePrintInfo
         </div>
 
         <div>
-          <b>Branch / Exam:</b> <span class="border-val">${escapeHtml(bill.branch || bill.examTitle || "Pharmacy / Engineering")}</span>
+          <b>Branch / Exam:</b> <span class="border-val">${escapeHtml(bill.branch || bill.examTitle || "")}</span>
         </div>
         <div class="right">
           <b>Prepared By:</b> <span class="border-val">${escapeHtml(bill.preparedBy || "Exam Section")}</span>

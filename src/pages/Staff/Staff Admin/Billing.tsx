@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Swal from "sweetalert2";
 import {
@@ -8,10 +8,8 @@ import {
   CheckCircle2,
   CheckSquare,
   ChevronDown,
-  Copy,
   Download,
   Edit3,
-  ExternalLink,
   Eye,
   EyeOff,
   FileCheck,
@@ -34,11 +32,13 @@ import {
   Trash2,
   UserCheck,
   Users,
-  X,
   Zap,
 } from "lucide-react";
 
 import PageMeta from "../../../components/common/PageMeta";
+import ComponentCard from "../../../components/common/ComponentCard";
+import Select from "../../../components/form/Select";
+import Button from "../../../components/ui/button/Button";
 import { useAcademicYear } from "../../../context/AcademicYearContext";
 import { useAuth } from "../../../context/AuthContext";
 import { StaffService } from "../../../services/StaffService";
@@ -55,6 +55,8 @@ import type {
 } from "../../../services/StaffLetterService";
 import collegedetailService from "../../../services/collegedetailService";
 import apiClient from "../../../api/Client";
+import { readCollegeId } from "../../../data/session";
+import { appStorage } from "../../../utils/appStorage";
 
 import {
   BillingService,
@@ -62,6 +64,8 @@ import {
   DEFAULT_PRICE_SETS,
   numberToWords,
   ensureValidGuid,
+  getBillingAppUrl,
+  getBillingErrorMessage,
 } from "../../../services/BillingService";
 import type {
   BillingPriceSet,
@@ -84,10 +88,7 @@ import BillingClaimPdfModal from "./BillingClaimPdfModal";
 import BillingRatesModal from "./BillingRatesModal";
 import DataTable from "../../../components/ui/table/DataTable";
 
-const getClaimPortalAppUrl = () =>
-  new URL(import.meta.env.BASE_URL, window.location.origin)
-    .toString()
-    .replace(/\/$/, "");
+const getClaimPortalAppUrl = () => getBillingAppUrl();
 
 const SEMESTERS = [
   "Sem-1",
@@ -207,6 +208,10 @@ export default function Billing() {
   const { ayid } = useAcademicYear();
   const { user } = useAuth();
 
+  const currentCollegeId = useMemo(() => {
+    return readCollegeId(appStorage.get("authToken"), user) || "";
+  }, [user]);
+
   // College information for printouts
   const [collegeInfo, setCollegeInfo] = useState<{
     name?: string;
@@ -230,6 +235,24 @@ export default function Billing() {
   const [billDate, setBillDate] = useState(today());
   const preparedBy = user?.name || "Admin";
 
+  const dutyChartOptions = useMemo(
+    () =>
+      dutyCharts.map((ch) => ({
+        value: ch.id,
+        label: `${ch.name}${ch.half ? ` (${ch.half})` : ""} — ${ch.dutyCount} Duties`,
+      })),
+    [dutyCharts]
+  );
+
+  const examOptions = useMemo(
+    () =>
+      exams.map((ex) => ({
+        value: ex.examId,
+        label: ex.title,
+      })),
+    [exams]
+  );
+
   // Raw master data
   const [staffMaster, setStaffMaster] = useState<Staff[]>([]);
   const [currentChartDetail, setCurrentChartDetail] = useState<DutyChartDetail | null>(null);
@@ -247,19 +270,106 @@ export default function Billing() {
   // Claim Workflow Modals & State
   const [activeReviewClaim, setActiveReviewClaim] = useState<StaffClaimResponse | null>(null);
   const [activePdfClaim, setActivePdfClaim] = useState<StaffClaimResponse | null>(null);
-  const [showSendEmailModal, setShowSendEmailModal] = useState(false);
-  const [sendingEmailToken, setSendingEmailToken] = useState<string | null>(null);
   const [isSendingBatchEmail, setIsSendingBatchEmail] = useState(false);
-  const [sentLinksList, setSentLinksList] = useState<
-    Array<{ staffId: string; name: string; email: string; link: string; token: string; claimId?: string; roleType?: string; sessionName?: string; dutyChartId?: string }>
-  >([]);
+  const [sendingEmailToken, setSendingEmailToken] = useState<string | null>(null);
 
   // Remuneration Price Sets (Multiple Rate Profiles & Faculty Visibility Toggle)
   const [priceSets, setPriceSets] = useState<BillingPriceSet[]>(() =>
-    BillingService.getPriceSets()
+    BillingService.getPriceSets(currentCollegeId)
   );
   const [activePriceSet, setActivePriceSet] = useState<BillingPriceSet>(() =>
-    BillingService.getDefaultPriceSet()
+    BillingService.getDefaultPriceSet(currentCollegeId)
+  );
+
+  useEffect(() => {
+    let isMounted = true;
+    const initialSets = BillingService.getPriceSets(currentCollegeId);
+    setPriceSets(initialSets);
+    setActivePriceSet(BillingService.getDefaultPriceSet(currentCollegeId));
+
+    BillingService.fetchPriceSetsFromApi().then((apiSets) => {
+      if (isMounted && apiSets && apiSets.length > 0) {
+        setPriceSets(apiSets);
+        const def = apiSets.find((s) => s.isDefault) || apiSets[0];
+        if (def) setActivePriceSet(def);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [currentCollegeId]);
+
+  // Robust helper to resolve the exact price set a staff claim/row belongs to or was submitted with
+  const resolvePriceSetForRow = useCallback(
+    (
+      rowOrClaim?: Partial<UnifiedBillingRow> | Partial<StaffClaimResponse> | null,
+      sets: BillingPriceSet[] = priceSets,
+      fallback: BillingPriceSet = activePriceSet
+    ): BillingPriceSet => {
+      if (!rowOrClaim) return fallback;
+
+      const sr = Number(rowOrClaim.seniorSupRate) || 0;
+      const jr = Number(rowOrClaim.juniorSupRate) || 0;
+      const pr = Number(rowOrClaim.paperRate) || 0;
+
+      // 1. Direct ID match with rate verification: if ID matches and rates match (or rates are 0), use it
+      if (rowOrClaim.priceSetId) {
+        const idLower = String(rowOrClaim.priceSetId).trim().toLowerCase();
+        const match = sets.find(
+          (s) =>
+            s.id?.toLowerCase() === idLower ||
+            (idLower === "pset_standard_ug" && (s.name.toLowerCase().includes("standard") || s.name.toLowerCase().includes("remuneration"))) ||
+            (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+            (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+        );
+        if (match) {
+          const ratesMatch = (sr === 0 || match.seniorSupRate === sr) && (jr === 0 || match.juniorSupRate === jr);
+          if (ratesMatch) return match;
+        }
+      }
+
+      // 2. Match by remuneration rates (critical when rates were submitted or edited, overriding any stale priceSetId)
+      if (sr > 0 || jr > 0) {
+        const match = sets.find((s) => {
+          const supMatch = (sr === 0 || s.seniorSupRate === sr) && (jr === 0 || s.juniorSupRate === jr);
+          if (!supMatch) return false;
+          if (pr > 0 && s.theoryAssessmentRate && s.moderationRate) {
+            return s.theoryAssessmentRate === pr || s.moderationRate === pr;
+          }
+          return true;
+        });
+        if (match) return match;
+      }
+
+      // 3. Fallback ID match without strict rate verification
+      if (rowOrClaim.priceSetId) {
+        const idLower = String(rowOrClaim.priceSetId).trim().toLowerCase();
+        const match = sets.find(
+          (s) =>
+            s.id?.toLowerCase() === idLower ||
+            (idLower === "pset_standard_ug" && (s.name.toLowerCase().includes("standard") || s.name.toLowerCase().includes("remuneration"))) ||
+            (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+            (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+        );
+        if (match) return match;
+      }
+
+      // 4. Direct Name match
+      if (rowOrClaim.priceSetName) {
+        const nameLower = rowOrClaim.priceSetName.trim().toLowerCase();
+        const match = sets.find(
+          (s) =>
+            s.name?.trim().toLowerCase() === nameLower ||
+            (nameLower.includes("standard") && (s.name.toLowerCase().includes("standard") || s.name.toLowerCase().includes("remuneration"))) ||
+            (nameLower.includes("remuneration") && (s.name.toLowerCase().includes("standard") || s.name.toLowerCase().includes("remuneration")))
+        );
+        if (match) return match;
+      }
+
+      return fallback;
+    },
+    [priceSets, activePriceSet]
   );
 
   const billingRates: BillingRates = useMemo(() => {
@@ -278,6 +388,24 @@ export default function Billing() {
 
   const [showRatesModal, setShowRatesModal] = useState(false);
   const [showPriceSetDropdown, setShowPriceSetDropdown] = useState(false);
+  const priceSetDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Close Price Set dropdown when clicking outside
+  useEffect(() => {
+    if (!showPriceSetDropdown) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        priceSetDropdownRef.current &&
+        !priceSetDropdownRef.current.contains(event.target as Node)
+      ) {
+        setShowPriceSetDropdown(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
+  }, [showPriceSetDropdown]);
 
   // ==========================================
   // INITIAL DATA & COLLEGE DETAILS
@@ -320,7 +448,7 @@ export default function Billing() {
                   reader.readAsDataURL(res.data);
                 })
                 .catch((err) => {
-                  console.error("Failed to load college banner for billing printouts:", err);
+                  console.warn("College banner image not available for billing printouts; using standard header.", err?.message || err);
                 });
             }
           }
@@ -329,22 +457,6 @@ export default function Billing() {
       .catch(() => { });
   }, []);
 
-  useEffect(() => {
-    if (showSendEmailModal) {
-      const origOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
-          setShowSendEmailModal(false);
-        }
-      };
-      window.addEventListener("keydown", handleKeyDown);
-      return () => {
-        document.body.style.overflow = origOverflow;
-        window.removeEventListener("keydown", handleKeyDown);
-      };
-    }
-  }, [showSendEmailModal]);
 
   // Load Staff Master, Exams, and Duty Charts when Academic Year changes
   useEffect(() => {
@@ -418,13 +530,17 @@ export default function Billing() {
           }
         }
 
-        // 3. Existing saved bills & staff claim responses from storage and backend API
-        const savedStaff = BillingService.getStaffBills();
-        const savedMods = BillingService.getModeratorBills();
+        // 3. Existing saved bills & staff claim responses from storage and backend API (Tenant-isolated)
+        const savedStaff = BillingService.getStaffBills(currentCollegeId);
+        const savedMods = BillingService.getModeratorBills(currentCollegeId);
         let sessionClaims: StaffClaimResponse[] = [];
         try {
-          // If a duty chart is selected, fetch claims for that duty chart, otherwise fetch all claims
-          const apiClaims = await BillingService.fetchClaimsFromApi(targetChartId || undefined);
+          // If a duty chart or exam is selected, fetch claims for that session/exam and academic year
+          const apiClaims = await BillingService.fetchClaimsFromApi(
+            targetChartId || targetExamId || undefined,
+            currentCollegeId,
+            ayid ? String(ayid) : undefined
+          );
           if (apiClaims && apiClaims.length > 0) {
             sessionClaims = apiClaims;
           }
@@ -432,19 +548,47 @@ export default function Billing() {
           console.warn("Could not load claims from backend, using local storage", e);
         }
 
-        // Also merge local storage claims so newly sent/updated claims are never lost
-        const localClaims = BillingService.getStaffClaims();
+        // Also merge local storage claims for this college & session
+        const localClaims = BillingService.getStaffClaims(targetChartId || targetExamId || undefined, currentCollegeId);
         if (localClaims && localClaims.length > 0) {
+          const statusRank: Record<string, number> = {
+            APPROVED: 4,
+            SUBMITTED: 3,
+            LINK_SENT: 2,
+            STOPPED: 1,
+            NOT_SENT: 0,
+          };
+
           localClaims.forEach((lc) => {
             const idx = sessionClaims.findIndex(
               (sc) =>
                 sc.id === lc.id ||
                 (sc.token && lc.token && sc.token === lc.token) ||
-                (sc.staffId && lc.staffId && sc.staffId.toLowerCase() === lc.staffId.toLowerCase())
+                (sc.staffId &&
+                  lc.staffId &&
+                  sc.staffId.toLowerCase() === lc.staffId.toLowerCase() &&
+                  ((sc.dutyChartId && lc.dutyChartId && sc.dutyChartId.toLowerCase() === lc.dutyChartId.toLowerCase()) ||
+                    (sc.examId && lc.examId && sc.examId.toLowerCase() === lc.examId.toLowerCase())))
             );
             if (idx >= 0) {
-              if (lc.status && lc.status !== "NOT_SENT" && sessionClaims[idx].status === "NOT_SENT") {
-                sessionClaims[idx] = { ...sessionClaims[idx], ...lc };
+              const localRank = statusRank[lc.status] ?? 0;
+              const serverRank = statusRank[sessionClaims[idx].status] ?? 0;
+              if (localRank >= serverRank) {
+                // Local status is newer/higher priority (e.g. APPROVED or SUBMITTED)
+                sessionClaims[idx] = {
+                  ...sessionClaims[idx],
+                  ...lc,
+                  // The authoritative database bill number should never be replaced by local cache
+                  savedBillNo: sessionClaims[idx].savedBillNo || lc.savedBillNo,
+                  savedBillId: sessionClaims[idx].savedBillId || lc.savedBillId,
+                };
+              } else {
+                sessionClaims[idx] = {
+                  ...lc,
+                  ...sessionClaims[idx],
+                  savedBillNo: sessionClaims[idx].savedBillNo || lc.savedBillNo,
+                  savedBillId: sessionClaims[idx].savedBillId || lc.savedBillId,
+                };
               }
             } else {
               sessionClaims.push(lc);
@@ -452,28 +596,55 @@ export default function Billing() {
           });
         }
 
-        // Robust matcher for claims: checks staffId (case-insensitive), email, and staffName
+        // Robust matcher for claims: strictly scopes to current college, session (Supervision vs Exam), and Academic Year
         const findStaffClaim = (
           staffId?: string,
           staffName?: string,
-          email?: string
+          email?: string,
+          isExternal?: boolean
         ): StaffClaimResponse | undefined => {
           const sIdLower = (staffId || "").trim().toLowerCase();
-          const nameLower = (staffName || "").trim().toLowerCase();
           const emailLower = (email || "").trim().toLowerCase();
+          const nameLower = (staffName || "").trim().toLowerCase();
 
+          const matchesSession = (c: StaffClaimResponse) => {
+            // Strictly isolate by Academic Year if both specify it
+            if (ayid && c.ayid && c.ayid.toString().toLowerCase() !== ayid.toString().toLowerCase()) {
+              return false;
+            }
+            if (targetChartId) {
+              const cChart = (c.dutyChartId || "").trim().toLowerCase();
+              return !cChart || cChart === targetChartId.trim().toLowerCase();
+            }
+            if (targetExamId) {
+              const cExam = (c.examId || c.dutyChartId || "").trim().toLowerCase();
+              return !cExam || cExam === targetExamId.trim().toLowerCase();
+            }
+            return true;
+          };
+
+          // 1. Primary match: strictly by StaffId within this session and academic year
           if (sIdLower) {
-            const byId = sessionClaims.find((c) => (c.staffId || "").trim().toLowerCase() === sIdLower);
+            const byId = sessionClaims.find((c) => (c.staffId || "").trim().toLowerCase() === sIdLower && matchesSession(c));
             if (byId) return byId;
           }
+
+          // 2. Secondary match: by staff email
           if (emailLower) {
-            const byEmail = sessionClaims.find((c) => (c.email || "").trim().toLowerCase() === emailLower);
+            const byEmail = sessionClaims.find((c) =>
+              (c.email || "").trim().toLowerCase() === emailLower && matchesSession(c)
+            );
             if (byEmail) return byEmail;
           }
+
+          // 3. Fallback match: by staff name
           if (nameLower) {
-            const byName = sessionClaims.find((c) => (c.staffName || "").trim().toLowerCase() === nameLower);
+            const byName = sessionClaims.find((c) =>
+              (c.staffName || "").trim().toLowerCase() === nameLower && matchesSession(c)
+            );
             if (byName) return byName;
           }
+
           return undefined;
         };
 
@@ -487,13 +658,33 @@ export default function Billing() {
         currentStaff.forEach((staff) => {
           processedStaffIds.add(staff.staffId);
 
-          // Find saved bill if any
-          const prevStaffBill = savedStaff.find(
-            (b) => b.staffId === staff.staffId || b.staffName.toLowerCase() === staff.name.toLowerCase()
-          );
-          const prevModBill = savedMods.find(
-            (b) => b.staffId === staff.staffId || b.moderatorName.toLowerCase() === staff.name.toLowerCase()
-          );
+          // Find saved bill strictly by staffId within this college, academic year, and session/exam
+          const prevStaffBill = savedStaff.find((b) => {
+            if (!b.staffId || b.staffId.toLowerCase() !== staff.staffId.toLowerCase()) return false;
+            if (ayid && b.ayid && b.ayid.toString().toLowerCase() !== ayid.toString().toLowerCase()) return false;
+            if (targetExamId) {
+              const bExam = ((b as any).examId || "").toString().toLowerCase();
+              return bExam === targetExamId.toLowerCase() || b.examTitle === examTitle;
+            }
+            if (targetChartId) {
+              const bChart = ((b as any).dutyChartId || "").toString().toLowerCase();
+              return bChart === targetChartId.toLowerCase() || b.examTitle === currentChartSummary?.name;
+            }
+            return false;
+          });
+          const prevModBill = savedMods.find((b) => {
+            if (!b.staffId || b.staffId.toLowerCase() !== staff.staffId.toLowerCase()) return false;
+            if (ayid && b.ayid && b.ayid.toString().toLowerCase() !== ayid.toString().toLowerCase()) return false;
+            if (targetExamId) {
+              const bExam = ((b as any).examId || "").toString().toLowerCase();
+              return bExam === targetExamId.toLowerCase() || b.examTitle === examTitle;
+            }
+            if (targetChartId) {
+              const bChart = ((b as any).dutyChartId || "").toString().toLowerCase();
+              return bChart === targetChartId.toLowerCase() || b.examTitle === currentChartSummary?.name;
+            }
+            return false;
+          });
 
           // Calculate supervision duties from DutyChartDetail
           let srDays = 0;
@@ -520,57 +711,91 @@ export default function Billing() {
             });
           }
 
-          // If no live entries in chart but saved bill had supervision, preserve it
-          if (srDays === 0 && prevStaffBill && prevStaffBill.seniorSupDays > 0) {
-            srDays = prevStaffBill.seniorSupDays;
-          }
-          if (jrSessions === 0 && prevStaffBill && prevStaffBill.juniorSupDays > 0) {
-            jrSessions = prevStaffBill.juniorSupDays;
+          // Match staff claim response from storage / backend API for this session
+          const existingClaim = findStaffClaim(staff.staffId, staff.name, staff.email);
+          const hasSessionClaim = Boolean(
+            existingClaim && (
+              existingClaim.status === "APPROVED" ||
+              existingClaim.status === "SUBMITTED" ||
+              existingClaim.status === "LINK_SENT" ||
+              !!existingClaim.savedBillNo
+            )
+          );
+
+          // Strict assignment check: faculty member must actually be assigned in the current duty chart or exam letters, or have an existing active/approved claim in this session
+          const isAssigned = targetChartId
+            ? Boolean(
+              (dutyDetail?.entries || []).some((e) => e.staffId === staff.staffId) ||
+              (dutyDetail?.members || []).some((m) => m.staffId === staff.staffId) ||
+              hasSessionClaim
+            )
+            : Boolean(
+              appData?.letters?.some((l) => l.staffId === staff.staffId) ||
+              hasSessionClaim
+            );
+
+          // If faculty is not assigned to this session, all duties and appointment counts are strictly 0
+          if (!isAssigned) {
+            srDays = 0;
+            jrSessions = 0;
+            srDatesArr.length = 0;
+            jrDatesArr.length = 0;
           }
 
           // Check appointments (Examiner or Moderator)
           let appointedRole: BillRoleType = staff.isExternal ? "external" : "supervisor";
-          let paperSubject = "Theory Paper";
-          let paperSemester = "Sem-3";
+          let paperSubject = "";
+          let paperSemester = "";
           let paperCount = 0;
           let paperRate = billingRates.theoryAssessmentRate;
-          let travelDays = staff.isExternal ? 1 : 0;
-          let capDays = staff.isExternal ? 1 : 0;
+          let travelDays = 0;
+          let capDays = 0;
           let travelRate = billingRates.travelAllowanceRate;
           let capRate = billingRates.capAllowanceRate;
           let travelDates = "";
 
-          if (appData && appData.letters) {
+          if (targetExamId && isAssigned && appData && appData.letters) {
             const app = appData.letters.find((l) => l.staffId === staff.staffId);
             if (app) {
               const subObj = appData.subjects.find((s) => s.subjectId === app.subjectId);
               if (subObj) {
                 paperSubject = subObj.name;
-                paperSemester = subObj.semester ? `Sem-${subObj.semester}` : "Sem-3";
+                paperSemester = subObj.semester ? `Sem-${subObj.semester}` : "";
               }
 
               if (app.type === "MODERATOR") {
                 appointedRole = staff.isExternal ? "external" : "moderator";
                 paperRate = billingRates.moderationRate;
-                paperCount = 30; // default moderated papers
-                capDays = 1;
-                travelDays = staff.isExternal ? 1 : 0;
+                paperCount = 0;
+                capDays = 0;
+                travelDays = 0;
               } else if (app.type === "EXAMINER") {
                 appointedRole = "examiner";
                 paperRate = billingRates.theoryAssessmentRate;
-                paperCount = 40; // default answer books
+                paperCount = 0;
               }
             }
           }
 
-          // If previous bill had specific counts, use those
-          if (prevStaffBill) {
+          // If in Supervision mode, ensure paper evaluation is strictly zero (separate bills)
+          if (targetChartId && !targetExamId) {
+            paperCount = 0;
+            paperSubject = "";
+            appointedRole = staff.isExternal ? "external" : "supervisor";
+          } else if (targetExamId && !targetChartId) {
+            // In Exam mode, ensure supervision days are strictly zero (separate bills)
+            srDays = 0;
+            jrSessions = 0;
+          }
+
+          // If previous bill had specific counts, use those only if assigned
+          if (targetExamId && isAssigned && prevStaffBill) {
             if (prevStaffBill.assessmentItems && prevStaffBill.assessmentItems.length > 0) {
               paperCount = prevStaffBill.assessmentItems[0].count;
               paperSubject = prevStaffBill.assessmentItems[0].subject || paperSubject;
               paperSemester = prevStaffBill.assessmentItems[0].semester || paperSemester;
             }
-          } else if (prevModBill) {
+          } else if (targetExamId && isAssigned && prevModBill) {
             appointedRole = prevModBill.moderatorType === "external" ? "external" : "moderator";
             if (prevModBill.moderationItems && prevModBill.moderationItems.length > 0) {
               paperCount = prevModBill.moderationItems[0].count;
@@ -583,22 +808,16 @@ export default function Billing() {
 
           const savedBill = prevStaffBill || prevModBill;
 
-          // Check if staff has duties or membership in this supervision session
-          const isAssigned =
-            (dutyDetail?.entries || []).some((e) => e.staffId === staff.staffId) ||
-            (dutyDetail?.members || []).some((m) => m.staffId === staff.staffId) ||
-            srDays > 0 ||
-            jrSessions > 0;
+          // Check saved bills as well as existing claims
+          const savedSrDays = existingClaim?.attendedSeniorSupDays ?? existingClaim?.assignedSeniorSupDays ?? prevStaffBill?.seniorSupDays;
+          const savedJrDays = existingClaim?.attendedJuniorSupDays ?? existingClaim?.assignedJuniorSupDays ?? prevStaffBill?.juniorSupDays;
 
-          // Match staff claim response from storage / backend API
-          const existingClaim = findStaffClaim(staff.staffId, staff.name, staff.email);
-
-          let displaySrDays = srDays;
-          let displayJrSessions = jrSessions;
+          let displaySrDays = savedSrDays !== undefined ? savedSrDays : (isAssigned ? srDays : 0);
+          let displayJrSessions = savedJrDays !== undefined ? savedJrDays : (isAssigned ? jrSessions : 0);
           let displayBankAccNo =
-            existingClaim?.bankAccNo || prevStaffBill?.bankAccNo || "";
-          let displayBankName = existingClaim?.bankName || prevStaffBill?.bankName || "";
-          let displayIfsc = existingClaim?.ifscCode || prevStaffBill?.ifscCode || "";
+            existingClaim?.bankAccNo || prevStaffBill?.bankAccNo || prevModBill?.bankAccNo || "";
+          let displayBankName = existingClaim?.bankName || prevStaffBill?.bankName || prevModBill?.bankName || "";
+          let displayIfsc = existingClaim?.ifscCode || prevStaffBill?.ifscCode || prevModBill?.ifscCode || "";
           let displayAdminRemarks = "";
 
           let claimStatus: ClaimStatus = "NOT_SENT";
@@ -606,13 +825,13 @@ export default function Billing() {
 
           let displayOwpCount = existingClaim?.owpCount !== undefined ? existingClaim.owpCount : (prevStaffBill?.owpItems?.[0]?.count || 0);
           let displayOwpRate = existingClaim?.owpRate || prevStaffBill?.owpItems?.[0]?.rate || billingRates.owpRate;
-          let displayOwpSubject = existingClaim?.owpSubject || prevStaffBill?.owpItems?.[0]?.subject || "Oral / Practical";
-          let displayOwpSemester = existingClaim?.owpSemester || prevStaffBill?.owpItems?.[0]?.semester || "Sem-3";
+          let displayOwpSubject = existingClaim?.owpSubject || prevStaffBill?.owpItems?.[0]?.subject || (paperSubject || "");
+          let displayOwpSemester = existingClaim?.owpSemester || prevStaffBill?.owpItems?.[0]?.semester || (paperSemester || "");
 
           let displayPracticalCount = existingClaim?.practicalCount !== undefined
             ? existingClaim.practicalCount
-            : (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.practicalCount !== undefined ? (it.practicalCount || 0) : (it.owpCount || 0)), 0) ?? displayOwpCount);
-          let displayPracticalRate = existingClaim?.practicalRate || displayOwpRate;
+            : (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.practicalCount !== undefined ? (it.practicalCount || 0) : (it.owpCount || 0)), 0) ?? (prevStaffBill?.owpItems?.[0]?.count ?? displayOwpCount));
+          let displayPracticalRate = existingClaim?.practicalRate || prevStaffBill?.owpItems?.[0]?.rate || displayOwpRate;
 
           let displayOralCount = existingClaim?.oralCount !== undefined
             ? existingClaim.oralCount
@@ -621,11 +840,11 @@ export default function Billing() {
 
           let displayTwCount = existingClaim?.twCount !== undefined ? existingClaim.twCount : (prevStaffBill?.twItems?.[0]?.count || (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.twCount || 0), 0) || 0));
           let displayTwRate = existingClaim?.twRate || prevStaffBill?.twItems?.[0]?.rate || billingRates.twRate;
-          let displayTwSubject = existingClaim?.twSubject || prevStaffBill?.twItems?.[0]?.subject || "Term Work";
+          let displayTwSubject = existingClaim?.twSubject || prevStaffBill?.twItems?.[0]?.subject || "";
 
           let displayTtCount = existingClaim?.ttCount !== undefined ? existingClaim.ttCount : (prevStaffBill?.ttItems?.[0]?.count || (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.ttCount || 0), 0) || 0));
           let displayTtRate = existingClaim?.ttRate || prevStaffBill?.ttItems?.[0]?.rate || billingRates.ttRate;
-          let displayTtSubject = existingClaim?.ttSubject || prevStaffBill?.ttItems?.[0]?.subject || "Internal Test";
+          let displayTtSubject = existingClaim?.ttSubject || prevStaffBill?.ttItems?.[0]?.subject || "";
 
           let displayProjOrCount = existingClaim?.projectOralCount !== undefined ? existingClaim.projectOralCount : (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.projectOralCount || 0), 0) || (prevStaffBill?.projectOralItems?.[0]?.count || 0));
           let displayProjOrRate = existingClaim?.projectOralRate || 25;
@@ -633,99 +852,103 @@ export default function Billing() {
           let displayMeCount = existingClaim?.meCount !== undefined ? existingClaim.meCount : (existingClaim?.paperItems?.reduce((acc, it) => acc + (it.meCount || 0), 0) || (prevStaffBill?.meItems?.[0]?.count || 0));
           let displayMeRate = existingClaim?.meRate || 100;
 
-          let displayPaperItems = existingClaim?.paperItems || undefined;
+          let displayPaperItems = existingClaim?.paperItems || prevStaffBill?.assessmentItems;
 
-          let displayOtherAmount = existingClaim?.otherAmount !== undefined ? existingClaim.otherAmount : ((prevStaffBill?.otherAmount) || (prevModBill?.otherTotal) || 0);
-          let displayOtherDesc = existingClaim?.otherDescription || prevStaffBill?.otherDescription || "";
+          let displayOtherAmount = existingClaim?.otherAmount !== undefined
+            ? existingClaim.otherAmount
+            : (prevStaffBill?.otherAmount || prevModBill?.otherTotal || 0);
+          let displayOtherDesc = existingClaim?.otherDescription || prevStaffBill?.otherDescription || prevModBill?.otherItems?.[0]?.description || "";
 
           if (existingClaim) {
             claimStatus = existingClaim.status;
             claimToken = existingClaim.token;
             displayAdminRemarks = existingClaim.adminRemarks || "";
 
-            if (existingClaim.travelDays !== undefined) {
-              travelDays = existingClaim.travelDays;
-            }
-            if (existingClaim.capDays !== undefined) {
-              capDays = existingClaim.capDays;
-            }
-            if (existingClaim.travelRate !== undefined && existingClaim.travelRate > 0) {
-              travelRate = existingClaim.travelRate;
-            }
-            if (existingClaim.capRate !== undefined && existingClaim.capRate > 0) {
-              capRate = existingClaim.capRate;
-            }
-            if (existingClaim.travelDates) {
-              travelDates = existingClaim.travelDates;
+            if (existingClaim.travelDays !== undefined) travelDays = existingClaim.travelDays;
+            if (existingClaim.capDays !== undefined) capDays = existingClaim.capDays;
+            if (existingClaim.travelRate !== undefined && existingClaim.travelRate > 0) travelRate = existingClaim.travelRate;
+            if (existingClaim.capRate !== undefined && existingClaim.capRate > 0) capRate = existingClaim.capRate;
+            if (existingClaim.travelDates) travelDates = existingClaim.travelDates;
+
+            if (existingClaim.attendedSeniorSupDays !== undefined) {
+              displaySrDays = existingClaim.attendedSeniorSupDays;
+            } else if (existingClaim.assignedSeniorSupDays !== undefined) {
+              displaySrDays = existingClaim.assignedSeniorSupDays;
             }
 
-            if (existingClaim.status === "SUBMITTED" || existingClaim.status === "APPROVED") {
-              displaySrDays = existingClaim.attendedSeniorSupDays;
+            if (existingClaim.attendedJuniorSupDays !== undefined) {
               displayJrSessions = existingClaim.attendedJuniorSupDays;
-              if (existingClaim.travelDays !== undefined) {
-                travelDays = existingClaim.travelDays;
-              }
-              if (existingClaim.capDays !== undefined) {
-                capDays = existingClaim.capDays;
-              }
-              if (existingClaim.travelRate !== undefined && existingClaim.travelRate > 0) {
-                travelRate = existingClaim.travelRate;
-              }
-              if (existingClaim.capRate !== undefined && existingClaim.capRate > 0) {
-                capRate = existingClaim.capRate;
-              }
-              if (existingClaim.travelDates) {
-                travelDates = existingClaim.travelDates;
-              }
-              if (existingClaim.paperItems && existingClaim.paperItems.length > 0) {
-                displayPaperItems = existingClaim.paperItems;
-              }
-              if (existingClaim.paperCount > 0) {
-                paperCount = existingClaim.paperCount;
-                paperSubject = existingClaim.paperSubject || paperSubject;
-                paperRate = existingClaim.paperRate || paperRate;
-              }
-              if (existingClaim.owpCount !== undefined) {
-                displayOwpCount = existingClaim.owpCount;
-                displayOwpSubject = existingClaim.owpSubject || displayOwpSubject;
-                displayOwpRate = existingClaim.owpRate || displayOwpRate;
-              }
-              if (existingClaim.practicalCount !== undefined) {
-                displayPracticalCount = existingClaim.practicalCount;
-                displayPracticalRate = existingClaim.practicalRate || displayPracticalRate;
-              }
-              if (existingClaim.oralCount !== undefined) {
-                displayOralCount = existingClaim.oralCount;
-                displayOralRate = existingClaim.oralRate || displayOralRate;
-              }
-              if (existingClaim.projectOralCount !== undefined) {
-                displayProjOrCount = existingClaim.projectOralCount;
-                displayProjOrRate = existingClaim.projectOralRate || displayProjOrRate;
-              }
-              if (existingClaim.meCount !== undefined) {
-                displayMeCount = existingClaim.meCount;
-                displayMeRate = existingClaim.meRate || displayMeRate;
-              }
-              if (existingClaim.ttCount !== undefined) {
-                displayTtCount = existingClaim.ttCount;
-                displayTtRate = existingClaim.ttRate || displayTtRate;
-              }
-              if (existingClaim.twCount !== undefined) {
-                displayTwCount = existingClaim.twCount;
-                displayTwRate = existingClaim.twRate || displayTwRate;
-              }
-              if (existingClaim.otherAmount !== undefined) {
-                displayOtherAmount = existingClaim.otherAmount;
-                displayOtherDesc = existingClaim.otherDescription || displayOtherDesc;
-              }
+            } else if (existingClaim.assignedJuniorSupDays !== undefined) {
+              displayJrSessions = existingClaim.assignedJuniorSupDays;
             }
+
+            if (existingClaim.paperItems && existingClaim.paperItems.length > 0) displayPaperItems = existingClaim.paperItems;
+            if (existingClaim.paperCount !== undefined) paperCount = existingClaim.paperCount;
+            if (existingClaim.paperSubject) paperSubject = existingClaim.paperSubject;
+            if (existingClaim.paperSemester) paperSemester = existingClaim.paperSemester;
+            if (existingClaim.paperRate) paperRate = existingClaim.paperRate;
+
+            if (existingClaim.owpCount !== undefined) displayOwpCount = existingClaim.owpCount;
+            if (existingClaim.practicalCount !== undefined) displayPracticalCount = existingClaim.practicalCount;
+            if (existingClaim.oralCount !== undefined) displayOralCount = existingClaim.oralCount;
+            if (existingClaim.projectOralCount !== undefined) displayProjOrCount = existingClaim.projectOralCount;
+            if (existingClaim.meCount !== undefined) displayMeCount = existingClaim.meCount;
+            if (existingClaim.ttCount !== undefined) displayTtCount = existingClaim.ttCount;
+            if (existingClaim.twCount !== undefined) displayTwCount = existingClaim.twCount;
+            if (existingClaim.otherAmount !== undefined) displayOtherAmount = existingClaim.otherAmount;
+            if (existingClaim.otherDescription) displayOtherDesc = existingClaim.otherDescription;
+          } else if (prevStaffBill) {
+            if (prevStaffBill.seniorSupDays !== undefined) displaySrDays = prevStaffBill.seniorSupDays;
+            if (prevStaffBill.juniorSupDays !== undefined) displayJrSessions = prevStaffBill.juniorSupDays;
+            if (prevStaffBill.assessmentItems && prevStaffBill.assessmentItems.length > 0) {
+              displayPaperItems = prevStaffBill.assessmentItems;
+              paperCount = prevStaffBill.assessmentItems[0].count;
+              paperSubject = prevStaffBill.assessmentItems[0].subject || paperSubject;
+              paperSemester = prevStaffBill.assessmentItems[0].semester || paperSemester;
+              paperRate = prevStaffBill.assessmentItems[0].rate || paperRate;
+            }
+            if (prevStaffBill.owpItems && prevStaffBill.owpItems.length > 0) {
+              displayOwpCount = prevStaffBill.owpItems[0].count;
+              displayOwpRate = prevStaffBill.owpItems[0].rate || displayOwpRate;
+            }
+            if (prevStaffBill.twItems && prevStaffBill.twItems.length > 0) {
+              displayTwCount = prevStaffBill.twItems[0].count;
+              displayTwRate = prevStaffBill.twItems[0].rate || displayTwRate;
+            }
+            if (prevStaffBill.ttItems && prevStaffBill.ttItems.length > 0) {
+              displayTtCount = prevStaffBill.ttItems[0].count;
+              displayTtRate = prevStaffBill.ttItems[0].rate || displayTtRate;
+            }
+            if (prevStaffBill.oralItems && prevStaffBill.oralItems.length > 0) {
+              displayOralCount = prevStaffBill.oralItems[0].count;
+              displayOralRate = prevStaffBill.oralItems[0].rate || displayOralRate;
+            }
+            if (prevStaffBill.bankAccNo) displayBankAccNo = prevStaffBill.bankAccNo;
+            if (prevStaffBill.otherAmount !== undefined) displayOtherAmount = prevStaffBill.otherAmount;
+            if (prevStaffBill.otherDescription) displayOtherDesc = prevStaffBill.otherDescription;
+          } else if (!isAssigned && !prevModBill) {
+            // Strictly zero out unassigned faculty only when no saved bill or claim exists
+            claimStatus = "NOT_SENT";
+            displaySrDays = 0;
+            displayJrSessions = 0;
+            paperCount = 0;
+            displayOwpCount = 0;
+            displayPracticalCount = 0;
+            displayOralCount = 0;
+            displayProjOrCount = 0;
+            displayMeCount = 0;
+            displayTtCount = 0;
+            displayTwCount = 0;
+            displayOtherAmount = 0;
+            travelDays = 0;
+            capDays = 0;
           }
 
           rows.push({
             id: staff.staffId,
             staffId: staff.staffId,
             name: staff.name,
-            department: staff.department || "Pharmacy",
+            department: staff.department || "",
             designation: staff.designation || "Faculty",
             employeeCode: staff.employeeCode || "",
             bankAccNo: displayBankAccNo,
@@ -736,19 +959,19 @@ export default function Billing() {
             isExternal: staff.isExternal,
             isAssignedInCurrentChart: isAssigned,
             collegeName: staff.isExternal
-              ? staff.externalCollege || "Visiting College"
-              : collegeInfo.name || "Self College",
-            city: staff.isExternal ? staff.externalCity || "" : "Virar",
+              ? staff.externalCollege || ""
+              : collegeInfo.name || "",
+            city: staff.isExternal ? staff.externalCity || "" : (collegeInfo as any)?.city || "",
             roleType: appointedRole,
             selected: false,
 
             seniorSupDays: displaySrDays,
-            seniorSupRate: billingRates.seniorSupRate,
-            seniorSupDates: srDatesArr.join(", ") || prevStaffBill?.seniorSupDates || "",
+            seniorSupRate: existingClaim?.seniorSupRate || billingRates.seniorSupRate,
+            seniorSupDates: srDatesArr.join(", ") || existingClaim?.assignedSeniorSupDates || prevStaffBill?.seniorSupDates || "",
 
             juniorSupDays: displayJrSessions,
-            juniorSupRate: billingRates.juniorSupRate,
-            juniorSupDates: jrDatesArr.join(", ") || prevStaffBill?.juniorSupDates || "",
+            juniorSupRate: existingClaim?.juniorSupRate || billingRates.juniorSupRate,
+            juniorSupDates: jrDatesArr.join(", ") || existingClaim?.assignedJuniorSupDates || prevStaffBill?.juniorSupDates || "",
 
             paperSubject,
             paperSemester,
@@ -789,8 +1012,15 @@ export default function Billing() {
             otherAmount: displayOtherAmount,
             otherDescription: displayOtherDesc,
 
-            savedBillId: savedBill?.id || existingClaim?.savedBillId,
-            savedBillNo: savedBill?.billNo || existingClaim?.savedBillNo,
+            savedBillId: existingClaim?.savedBillId || existingClaim?.id || savedBill?.id,
+            savedBillNo: (() => {
+              const isModRole = appointedRole === "moderator" || appointedRole === "external" || staff.isExternal;
+              const rawNo = existingClaim?.savedBillNo || savedBill?.billNo;
+              if (!rawNo) return undefined;
+              if (isModRole && !rawNo.startsWith("MOD/")) return undefined;
+              if (!isModRole && !rawNo.startsWith("STF/")) return undefined;
+              return rawNo;
+            })(),
             savedDate: savedBill?.date,
             isModified: false,
             autoGenerated: srDays > 0 || jrSessions > 0 || paperCount > 0,
@@ -803,12 +1033,13 @@ export default function Billing() {
             claimApprovedAt: existingClaim?.approvedAt,
             adminRemarks: displayAdminRemarks,
 
-            priceSetId: existingClaim?.priceSetId || activePriceSet.id,
-            priceSetName: existingClaim?.priceSetName || activePriceSet.name,
+            total: existingClaim?.grandTotal || prevStaffBill?.grandTotal,
+            priceSetId: resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).id,
+            priceSetName: resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).name,
             showPricingToStaff:
               existingClaim?.showPricingToStaff !== undefined
                 ? existingClaim.showPricingToStaff
-                : activePriceSet.showPricingToStaff,
+                : resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).showPricingToStaff,
           });
         });
 
@@ -819,6 +1050,13 @@ export default function Billing() {
               processedStaffIds.add(l.staffId);
               const subObj = appData?.subjects.find((s) => s.subjectId === l.subjectId);
               const existingClaim = findStaffClaim(l.staffId, l.staffName);
+              const prevModBill = savedMods.find((b) => {
+                if (!b.staffId || b.staffId.toLowerCase() !== l.staffId.toLowerCase()) return false;
+                if (targetExamId) {
+                  return (b as any).examId === targetExamId || b.examTitle === examTitle;
+                }
+                return false;
+              });
 
               rows.push({
                 id: "ext-" + l.staffId,
@@ -829,12 +1067,12 @@ export default function Billing() {
                 employeeCode: "EXT-MOD",
                 email: existingClaim?.email || "",
                 phone: existingClaim?.phone || "",
-                bankAccNo: existingClaim?.bankAccNo || "",
-                bankName: existingClaim?.bankName || "",
-                ifscCode: existingClaim?.ifscCode || "",
+                bankAccNo: existingClaim?.bankAccNo || prevModBill?.bankAccNo || "",
+                bankName: existingClaim?.bankName || prevModBill?.bankName || "",
+                ifscCode: existingClaim?.ifscCode || prevModBill?.ifscCode || "",
                 isExternal: true,
-                collegeName: existingClaim?.visitingCollegeName || "Visiting College of Engineering/Pharmacy",
-                city: existingClaim?.city || "Mumbai",
+                collegeName: existingClaim?.visitingCollegeName || prevModBill?.collegeName || "",
+                city: existingClaim?.city || prevModBill?.city || "",
                 roleType: "external",
                 selected: false,
                 seniorSupDays: 0,
@@ -843,33 +1081,41 @@ export default function Billing() {
                 juniorSupDays: 0,
                 juniorSupRate: billingRates.juniorSupRate,
                 juniorSupDates: "",
-                paperSubject: existingClaim?.paperSubject || subObj?.name || "Moderation Work",
-                paperSemester: existingClaim?.paperSemester || (subObj?.semester ? `Sem-${subObj.semester}` : "Sem-5"),
-                paperCount: existingClaim?.paperCount !== undefined ? existingClaim.paperCount : 30,
-                paperRate: existingClaim?.paperRate || billingRates.moderationRate,
+                paperSubject: existingClaim?.paperSubject || prevModBill?.moderationItems?.[0]?.subject || subObj?.name || "",
+                paperSemester: existingClaim?.paperSemester || prevModBill?.moderationItems?.[0]?.semester || (subObj?.semester ? `Sem-${subObj.semester}` : ""),
+                paperCount: existingClaim?.paperCount !== undefined ? existingClaim.paperCount : (prevModBill?.moderationItems?.[0]?.count || 0),
+                paperRate: existingClaim?.paperRate || prevModBill?.moderationItems?.[0]?.rate || billingRates.moderationRate,
                 owpCount: existingClaim?.owpCount || 0,
                 owpRate: existingClaim?.owpRate || billingRates.owpRate,
                 owpSubject: existingClaim?.owpSubject || "",
-                owpSemester: existingClaim?.owpSemester || "Sem-3",
+                owpSemester: existingClaim?.owpSemester || "",
                 twCount: existingClaim?.twCount || 0,
                 twRate: existingClaim?.twRate || billingRates.twRate,
                 twSubject: existingClaim?.twSubject || "",
                 ttCount: existingClaim?.ttCount || 0,
                 ttRate: existingClaim?.ttRate || billingRates.ttRate,
                 ttSubject: existingClaim?.ttSubject || "",
-                travelDays: existingClaim?.travelDays !== undefined ? existingClaim.travelDays : 1,
-                travelRate: existingClaim?.travelRate || billingRates.travelAllowanceRate,
-                capDays: existingClaim?.capDays !== undefined ? existingClaim.capDays : 1,
-                capRate: existingClaim?.capRate || billingRates.capAllowanceRate,
-                otherAmount: existingClaim?.otherAmount || 0,
-                otherDescription: existingClaim?.otherDescription || "",
-                autoGenerated: true,
-                priceSetId: existingClaim?.priceSetId || activePriceSet.id,
-                priceSetName: existingClaim?.priceSetName || activePriceSet.name,
+                travelDays: existingClaim?.travelDays !== undefined ? existingClaim.travelDays : (prevModBill?.travelItems?.[0]?.days || 0),
+                travelRate: existingClaim?.travelRate || prevModBill?.travelItems?.[0]?.rate || billingRates.travelAllowanceRate,
+                capDays: existingClaim?.capDays !== undefined ? existingClaim.capDays : (prevModBill?.capItems?.[0]?.days || 0),
+                capRate: existingClaim?.capRate || prevModBill?.capItems?.[0]?.rate || billingRates.capAllowanceRate,
+                otherAmount: existingClaim?.otherAmount || prevModBill?.otherTotal || 0,
+                otherDescription: existingClaim?.otherDescription || prevModBill?.otherItems?.[0]?.description || "",
+                savedBillId: existingClaim?.savedBillId || existingClaim?.id || prevModBill?.id,
+                savedBillNo: (() => {
+                  const rawNo = existingClaim?.savedBillNo || prevModBill?.billNo;
+                  if (!rawNo || !rawNo.startsWith("MOD/")) return undefined;
+                  return rawNo;
+                })(),
+                savedDate: prevModBill?.date,
+                autoGenerated: false,
+                total: existingClaim?.grandTotal || prevModBill?.grandTotal,
+                priceSetId: resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).id,
+                priceSetName: resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).name,
                 showPricingToStaff:
                   existingClaim?.showPricingToStaff !== undefined
                     ? existingClaim.showPricingToStaff
-                    : activePriceSet.showPricingToStaff,
+                    : resolvePriceSetForRow(existingClaim, priceSets, activePriceSet).showPricingToStaff,
                 claimId: existingClaim?.id,
                 claimToken: existingClaim?.token || BillingService.generateClaimToken(),
                 claimStatus: existingClaim?.status || "NOT_SENT",
@@ -879,53 +1125,6 @@ export default function Billing() {
                 adminRemarks: existingClaim?.adminRemarks || "",
               });
             }
-          });
-        }
-
-        // (C) If table is still empty, populate sample external moderators
-        if (rows.length === 0) {
-          rows.push({
-            id: "sample-mod-1",
-            name: "Dr. A. K. Sharma",
-            department: "Pharmaceutics",
-            designation: "Professor",
-            employeeCode: "EXT-VARTAK",
-            bankAccNo: "",
-            isExternal: true,
-            collegeName: "Vartak College of Engineering, Vasai",
-            city: "Vasai",
-            roleType: "external",
-            selected: false,
-            seniorSupDays: 0,
-            seniorSupRate: billingRates.seniorSupRate,
-            seniorSupDates: "",
-            juniorSupDays: 0,
-            juniorSupRate: billingRates.juniorSupRate,
-            juniorSupDates: "",
-            paperSubject: "Pharmaceutics-III",
-            paperSemester: "Sem-5",
-            paperCount: 45,
-            paperRate: billingRates.moderationRate,
-            owpCount: 0,
-            owpRate: billingRates.owpRate,
-            owpSubject: "",
-            owpSemester: "Sem-3",
-            twCount: 0,
-            twRate: billingRates.twRate,
-            twSubject: "",
-            ttCount: 0,
-            ttRate: billingRates.ttRate,
-            ttSubject: "",
-            travelDays: 1,
-            travelRate: billingRates.travelAllowanceRate,
-            capDays: 1,
-            capRate: billingRates.capAllowanceRate,
-            otherAmount: 0,
-            otherDescription: "",
-            autoGenerated: true,
-            priceSetId: activePriceSet.id,
-            priceSetName: activePriceSet.name,
-            showPricingToStaff: activePriceSet.showPricingToStaff,
           });
         }
 
@@ -966,9 +1165,34 @@ export default function Billing() {
 
   const calculateRowTotal = useCallback(
     (row: UnifiedBillingRow): number => {
+      // 1. Strict lock for APPROVED claims: Return sanctioned total directly
+      if (row.claimStatus === "APPROVED" && row.total && row.total > 0) {
+        return Math.round(row.total);
+      }
+
+      // 2. Resolve row-specific price set if present, otherwise activePriceSet / billingRates
+      const effectivePriceSet = resolvePriceSetForRow(row, priceSets, activePriceSet);
+      const isExternalOrMod = row.roleType === "external" || row.roleType === "moderator" || row.isExternal;
+      const targetPaperRate = Number(row.paperRate) || (isExternalOrMod ? effectivePriceSet.moderationRate : effectivePriceSet.theoryAssessmentRate);
+      const effectiveRates: BillingRates = {
+        seniorSupRate: Number(row.seniorSupRate) || effectivePriceSet.seniorSupRate,
+        juniorSupRate: Number(row.juniorSupRate) || effectivePriceSet.juniorSupRate,
+        theoryAssessmentRate: targetPaperRate,
+        moderationRate: targetPaperRate,
+        owpRate: Number(row.owpRate) || effectivePriceSet.owpRate,
+        twRate: Number(row.twRate) || effectivePriceSet.twRate,
+        ttRate: Number(row.ttRate) || effectivePriceSet.ttRate,
+        practicalRate: Number(row.practicalRate) || effectivePriceSet.practicalRate || 10,
+        oralRate: Number(row.oralRate) || effectivePriceSet.oralRate || 10,
+        projectOralRate: Number(row.projectOralRate) || effectivePriceSet.projectOralRate || 25,
+        meRate: Number(row.meRate) || effectivePriceSet.meRate || 100,
+        travelAllowanceRate: Number(row.travelRate) || effectivePriceSet.travelAllowanceRate,
+        capAllowanceRate: Number(row.capRate) || effectivePriceSet.capAllowanceRate,
+      };
+
       // For External Visiting Moderators: Count Moderation, TA, CAP, and Sanctioned Other Allowances
       if (row.roleType === "external" || row.isExternal) {
-        const modRate = Number(row.paperRate) || billingRates.moderationRate;
+        const modRate = Number(row.paperRate) || effectiveRates.moderationRate;
         const papers =
           row.paperItems && row.paperItems.length > 0
             ? row.paperItems.reduce(
@@ -981,10 +1205,10 @@ export default function Billing() {
             : (Number(row.paperCount) || 0) * modRate;
         const travel =
           (Number(row.travelDays) || 0) *
-          (Number(row.travelRate) || billingRates.travelAllowanceRate);
+          (Number(row.travelRate) || effectiveRates.travelAllowanceRate);
         const cap =
           (Number(row.capDays) || 0) *
-          (Number(row.capRate) || billingRates.capAllowanceRate);
+          (Number(row.capRate) || effectiveRates.capAllowanceRate);
         const other = Number(row.otherAmount) || 0;
 
         return Math.round(papers + travel + cap + other);
@@ -992,7 +1216,7 @@ export default function Billing() {
 
       // For Internal Moderators: Count Moderation, CAP, and Other Allowances (NO Travel Allowance for Internal Staff)
       if (row.roleType === "moderator") {
-        const modRate = Number(row.paperRate) || billingRates.moderationRate;
+        const modRate = Number(row.paperRate) || effectiveRates.moderationRate;
         const papers =
           row.paperItems && row.paperItems.length > 0
             ? row.paperItems.reduce(
@@ -1005,7 +1229,7 @@ export default function Billing() {
             : (Number(row.paperCount) || 0) * modRate;
         const cap =
           (Number(row.capDays) || 0) *
-          (Number(row.capRate) || billingRates.capAllowanceRate);
+          (Number(row.capRate) || effectiveRates.capAllowanceRate);
         const other = Number(row.otherAmount) || 0;
 
         return Math.round(papers + cap + other);
@@ -1014,47 +1238,47 @@ export default function Billing() {
       // For Staff Billing: Count Supervision, Theory Assessment, Practical/OWP, Term Work, Oral, Project Oral, M.E., Term Test, and Other
       const sr =
         (Number(row.seniorSupDays) || 0) *
-        (Number(row.seniorSupRate) || billingRates.seniorSupRate);
+        (Number(row.seniorSupRate) || effectiveRates.seniorSupRate);
       const jr =
         (Number(row.juniorSupDays) || 0) *
-        (Number(row.juniorSupRate) || billingRates.juniorSupRate);
+        (Number(row.juniorSupRate) || effectiveRates.juniorSupRate);
 
       if (row.paperItems && row.paperItems.length > 0) {
         const assessTotal = row.paperItems.reduce(
           (acc, it) =>
             acc +
             (Number(it.theoryCount ?? it.count) || 0) *
-            (Number(it.theoryRate ?? it.rate) || billingRates.theoryAssessmentRate),
+            (effectiveRates.theoryAssessmentRate || Number(it.theoryRate ?? it.rate) || 16),
           0
         );
         const twTotal = row.paperItems.reduce(
-          (acc, it) => acc + (Number(it.twCount) || 0) * (Number(it.twRate) || billingRates.twRate),
+          (acc, it) => acc + (Number(it.twCount) || 0) * (effectiveRates.twRate || Number(it.twRate) || 6),
           0
         );
         const practicalTotal = row.paperItems.reduce(
           (acc, it) =>
             acc +
             (Number(it.practicalCount !== undefined ? it.practicalCount : (it.owpCount || 0)) || 0) *
-            (Number(it.practicalRate ?? it.owpRate) || billingRates.practicalRate || billingRates.owpRate || 10),
+            (effectiveRates.practicalRate || effectiveRates.owpRate || Number(it.practicalRate ?? it.owpRate) || 10),
           0
         );
         const oralTotal = row.paperItems.reduce(
-          (acc, it) => acc + (Number(it.oralCount) || 0) * (Number(it.oralRate) || billingRates.oralRate || 10),
+          (acc, it) => acc + (Number(it.oralCount) || 0) * (effectiveRates.oralRate || Number(it.oralRate) || 10),
           0
         );
         const projOralTotal = row.paperItems.reduce(
           (acc, it) =>
             acc +
             (Number(it.projectOralCount) || 0) *
-            (Number(it.projectOralRate) || billingRates.projectOralRate || 25),
+            (effectiveRates.projectOralRate || Number(it.projectOralRate) || 25),
           0
         );
         const meTotal = row.paperItems.reduce(
-          (acc, it) => acc + (Number(it.meCount) || 0) * (Number(it.meRate) || billingRates.meRate || 100),
+          (acc, it) => acc + (Number(it.meCount) || 0) * (effectiveRates.meRate || Number(it.meRate) || 100),
           0
         );
         const ttTotal = row.paperItems.reduce(
-          (acc, it) => acc + (Number(it.ttCount) || 0) * (Number(it.ttRate) || billingRates.ttRate),
+          (acc, it) => acc + (Number(it.ttCount) || 0) * (effectiveRates.ttRate || Number(it.ttRate) || 4),
           0
         );
         const other = Number(row.otherAmount) || 0;
@@ -1066,30 +1290,30 @@ export default function Billing() {
 
       const papers =
         (Number(row.paperCount) || 0) *
-        (Number(row.paperRate) || billingRates.theoryAssessmentRate);
+        (Number(row.paperRate) || effectiveRates.theoryAssessmentRate);
       const practical =
         (Number(row.practicalCount !== undefined ? row.practicalCount : row.owpCount) || 0) *
-        (Number(row.practicalRate || row.owpRate) || billingRates.owpRate);
+        (Number(row.practicalRate || row.owpRate) || effectiveRates.owpRate);
       const tw =
         (Number(row.twCount) || 0) *
-        (Number(row.twRate) || billingRates.twRate);
+        (Number(row.twRate) || effectiveRates.twRate);
       const oral =
         (Number(row.oralCount) || 0) *
-        (Number(row.oralRate) || billingRates.oralRate || 10);
+        (Number(row.oralRate) || effectiveRates.oralRate || 10);
       const projOral =
         (Number(row.projectOralCount) || 0) *
-        (Number(row.projectOralRate) || billingRates.projectOralRate || 25);
+        (Number(row.projectOralRate) || effectiveRates.projectOralRate || 25);
       const me =
         (Number(row.meCount) || 0) *
-        (Number(row.meRate) || billingRates.meRate || 100);
+        (Number(row.meRate) || effectiveRates.meRate || 100);
       const tt =
         (Number(row.ttCount) || 0) *
-        (Number(row.ttRate) || billingRates.ttRate);
+        (Number(row.ttRate) || effectiveRates.ttRate);
       const other = Number(row.otherAmount) || 0;
 
       return Math.round(sr + jr + papers + practical + tw + oral + projOral + me + tt + other);
     },
-    [billingRates]
+    [billingRates, priceSets, activePriceSet]
   );
 
   // Convert UnifiedBillingRow to StaffBill
@@ -1301,12 +1525,16 @@ export default function Billing() {
 
       const grandTotal = calculateRowTotal(row);
 
+      const cleanBillNo = assignedBillNo !== undefined ? assignedBillNo : (row.savedBillNo || "");
       return {
-        id: row.savedBillId || row.id || uid(),
-        billNo: assignedBillNo || row.savedBillNo || BillingService.getNextBillNo("STAFF"),
+        id: row.savedBillId || ensureValidGuid(),
+        collegeId: currentCollegeId,
+        billNo: cleanBillNo,
         date: billDate || today(),
         ayid: ayid ?? undefined,
         examTitle: examTitle || "Semester Examination",
+        dutyChartId: selectedChartId || undefined,
+        examId: selectedExamId || undefined,
         staffId: row.staffId || row.id,
         staffName: row.name,
         department: row.department,
@@ -1341,7 +1569,7 @@ export default function Billing() {
         createdAt: new Date().toISOString(),
       };
     },
-    [ayid, billDate, calculateRowTotal, examTitle, billingRates]
+    [ayid, billDate, calculateRowTotal, examTitle, billingRates, selectedChartId, selectedExamId]
   );
 
   // Convert UnifiedBillingRow to ModeratorBill
@@ -1430,19 +1658,21 @@ export default function Billing() {
       const grandTotal = Math.round(moderationTotal + travelTotal + capTotal + otherTotal);
 
       // Ensure Moderator bill uses MOD/ prefix, never STF/
-      const cleanBillNo =
-        assignedBillNo ||
-        (row.savedBillNo && !row.savedBillNo.startsWith("STF/")
-          ? row.savedBillNo
-          : BillingService.getNextBillNo("MOD"));
+      let cleanBillNo = assignedBillNo !== undefined ? assignedBillNo : (row.savedBillNo || "");
+      if (cleanBillNo && cleanBillNo.startsWith("STF/")) {
+        cleanBillNo = "";
+      }
 
       return {
-        id: row.savedBillId || row.id || uid(),
+        id: row.savedBillId || ensureValidGuid(),
+        collegeId: currentCollegeId,
         billNo: cleanBillNo,
         date: billDate || today(),
         ayid: ayid ?? undefined,
-        examTitle: examTitle || "Semester Examination",
-        branch: row.department || "Pharmacy",
+        examTitle: examTitle || "",
+        dutyChartId: selectedChartId || undefined,
+        examId: selectedExamId || undefined,
+        branch: row.department || row.paperSubject || "",
         moderatorType: row.isExternal ? "external" : "internal",
         staffId: row.staffId,
         moderatorName: row.name,
@@ -1462,7 +1692,7 @@ export default function Billing() {
         createdAt: new Date().toISOString(),
       };
     },
-    [ayid, billDate, calculateRowTotal, examTitle, preparedBy, billingRates]
+    [ayid, billDate, calculateRowTotal, examTitle, preparedBy, billingRates, selectedChartId, selectedExamId]
   );
 
   // ==========================================
@@ -1485,7 +1715,7 @@ export default function Billing() {
         } else if (activeFilterPill === "approved") {
           matchPill = r.claimStatus === "APPROVED";
         } else if (activeFilterPill === "pending_mail") {
-          matchPill = r.claimStatus === "NOT_SENT" || !r.claimStatus;
+          matchPill = !!r.isAssignedInCurrentChart && (r.claimStatus === "NOT_SENT" || !r.claimStatus);
         } else if (activeFilterPill === "stopped") {
           matchPill = r.claimStatus === "STOPPED";
         }
@@ -1516,7 +1746,11 @@ export default function Billing() {
     [billingRows]
   );
   const pendingMailCount = useMemo(
-    () => billingRows.filter((r) => r.claimStatus === "NOT_SENT" || !r.claimStatus).length,
+    () => billingRows.filter((r) => r.isAssignedInCurrentChart && (r.claimStatus === "NOT_SENT" || !r.claimStatus)).length,
+    [billingRows]
+  );
+  const modifiedCount = useMemo(
+    () => billingRows.filter((r) => r.isModified).length,
     [billingRows]
   );
   const stoppedCount = useMemo(
@@ -1548,30 +1782,55 @@ export default function Billing() {
   // BATCH ACTIONS (SAVE & PRINT IN 1 CLICK)
   // ==========================================
 
-  // 💾 BATCH SAVE
+  // BATCH SAVE
   const handleBatchSave = () => {
-    if (selectedRows.length === 0) {
+    const targetRowsToSave = selectedRows.length > 0
+      ? selectedRows
+      : billingRows.filter((r) => r.isModified);
+
+    if (targetRowsToSave.length === 0) {
       Swal.fire({
         icon: "warning",
-        title: "No Person Selected",
-        text: "Please select one or more rows using checkboxes to save bills.",
+        title: "No Person Selected or Modified",
+        text: "Please select one or more rows using checkboxes or edit days/values in the table before clicking Save.",
       });
       return;
     }
 
-    const staffRowsToSave = selectedRows.filter(
-      (r) => r.roleType !== "moderator" && r.roleType !== "external"
+    const staffRowsToSave = targetRowsToSave.filter(
+      (r) => r.roleType !== "moderator" && r.roleType !== "external" && !r.isExternal
     );
-    const modRowsToSave = selectedRows.filter(
-      (r) => r.roleType === "moderator" || r.roleType === "external"
+    const modRowsToSave = targetRowsToSave.filter(
+      (r) => r.roleType === "moderator" || r.roleType === "external" || r.isExternal
     );
 
-    // Generate sequential bill numbers
-    const unnumberedStaff = staffRowsToSave.filter((r) => !r.savedBillNo);
-    const newStaffNos = BillingService.generateNextBillNos("STAFF", unnumberedStaff.length);
+    // Existing on-screen bill numbers isolated strictly by prefix
+    const onScreenStaffBillNos = billingRows
+      .filter((r) => r.roleType !== "moderator" && r.roleType !== "external" && !r.isExternal)
+      .map((r) => r.savedBillNo)
+      .filter((n): n is string => Boolean(n && n.startsWith("STF/")));
 
-    const unnumberedMods = modRowsToSave.filter((r) => !r.savedBillNo);
-    const newModNos = BillingService.generateNextBillNos("MOD", unnumberedMods.length);
+    const onScreenModBillNos = billingRows
+      .filter((r) => r.roleType === "moderator" || r.roleType === "external" || r.isExternal)
+      .map((r) => r.savedBillNo)
+      .filter((n): n is string => Boolean(n && n.startsWith("MOD/")));
+
+    // Generate sequential bill numbers without repetition - independent sequences for STAFF and MOD
+    const unnumberedStaff = staffRowsToSave.filter((r) => !r.savedBillNo || !r.savedBillNo.startsWith("STF/"));
+    const newStaffNos = BillingService.generateNextBillNos(
+      "STAFF",
+      unnumberedStaff.length,
+      currentCollegeId,
+      onScreenStaffBillNos
+    );
+
+    const unnumberedMods = modRowsToSave.filter((r) => !r.savedBillNo || !r.savedBillNo.startsWith("MOD/"));
+    const newModNos = BillingService.generateNextBillNos(
+      "MOD",
+      unnumberedMods.length,
+      currentCollegeId,
+      onScreenModBillNos
+    );
 
     let staffIdx = 0;
     const staffBills: StaffBill[] = [];
@@ -1595,14 +1854,20 @@ export default function Billing() {
       updatedMap[row.id] = { billNo: bill.billNo, billId: bill.id };
     });
 
-    if (staffBills.length > 0) BillingService.saveStaffBills(staffBills);
-    if (modBills.length > 0) BillingService.saveModeratorBills(modBills);
+    if (staffBills.length > 0) BillingService.saveStaffBills(staffBills, currentCollegeId);
+    if (modBills.length > 0) BillingService.saveModeratorBills(modBills, currentCollegeId);
 
-    // Persist claims and paper items to backend API
-    const claimsToPersist = selectedRows.map((r) => getClaimFromRow(r));
-    BillingService.saveClaimsToApi(claimsToPersist);
+    // Persist claims and paper items to localStorage AND backend API
+    const claimsToPersist = targetRowsToSave.map((r) => getClaimFromRow(r));
+    BillingService.saveStaffClaims(claimsToPersist, currentCollegeId);
+    try {
+      BillingService.saveClaimsToApi(claimsToPersist, currentCollegeId);
+    } catch (e) {
+      console.warn("Could not save claims to API:", e);
+    }
 
     // Update table rows
+    const savedIds = new Set(targetRowsToSave.map((r) => r.id));
     setBillingRows((prev) =>
       prev.map((r) => {
         if (updatedMap[r.id]) {
@@ -1611,6 +1876,12 @@ export default function Billing() {
             savedBillNo: updatedMap[r.id].billNo,
             savedBillId: updatedMap[r.id].billId,
             savedDate: billDate,
+            isModified: false,
+          };
+        }
+        if (savedIds.has(r.id)) {
+          return {
+            ...r,
             isModified: false,
           };
         }
@@ -1630,7 +1901,7 @@ export default function Billing() {
     });
   };
 
-  // 🖨️ BATCH PRINT ALL SELECTED
+  // BATCH PRINT ALL SELECTED
   const handleBatchPrint = () => {
     if (selectedRows.length === 0) {
       Swal.fire({
@@ -1661,10 +1932,10 @@ export default function Billing() {
   // Single Print
   const handlePrintSingleRow = (row: UnifiedBillingRow) => {
     if (row.roleType === "moderator" || row.roleType === "external") {
-      const bill = buildModBillFromRow(row);
+      const bill = buildModBillFromRow(row, row.savedBillNo);
       openModeratorBillPrintWindow(bill, collegeInfo);
     } else {
-      const bill = buildStaffBillFromRow(row);
+      const bill = buildStaffBillFromRow(row, row.savedBillNo);
       openStaffBillPrintWindow(bill, collegeInfo);
     }
   };
@@ -1683,21 +1954,43 @@ export default function Billing() {
     let billNo = row.savedBillNo;
     let billId = row.savedBillId;
 
-    if (row.roleType === "moderator" || row.roleType === "external") {
-      const bill = buildModBillFromRow(row);
-      BillingService.saveModeratorBill(bill);
+    const isMod = row.roleType === "moderator" || row.roleType === "external" || row.isExternal;
+    if (isMod) {
+      const onScreenModNos = billingRows
+        .filter((r) => r.id !== row.id && (r.roleType === "moderator" || r.roleType === "external" || r.isExternal))
+        .map((r) => r.savedBillNo)
+        .filter((n): n is string => Boolean(n && n.startsWith("MOD/")));
+
+      const generatedNo = (row.savedBillNo && row.savedBillNo.startsWith("MOD/"))
+        ? row.savedBillNo
+        : BillingService.getNextBillNo("MOD", currentCollegeId, onScreenModNos);
+      const bill = buildModBillFromRow(row, generatedNo);
+      BillingService.saveModeratorBill(bill, currentCollegeId);
       billNo = bill.billNo;
       billId = bill.id;
     } else {
-      const bill = buildStaffBillFromRow(row);
-      BillingService.saveStaffBill(bill);
+      const onScreenStaffNos = billingRows
+        .filter((r) => r.id !== row.id && r.roleType !== "moderator" && r.roleType !== "external" && !r.isExternal)
+        .map((r) => r.savedBillNo)
+        .filter((n): n is string => Boolean(n && n.startsWith("STF/")));
+
+      const generatedNo = (row.savedBillNo && row.savedBillNo.startsWith("STF/"))
+        ? row.savedBillNo
+        : BillingService.getNextBillNo("STAFF", currentCollegeId, onScreenStaffNos);
+      const bill = buildStaffBillFromRow(row, generatedNo);
+      BillingService.saveStaffBill(bill, currentCollegeId);
       billNo = bill.billNo;
       billId = bill.id;
     }
 
-    // Persist claim to backend API
+    // Persist claim to localStorage AND backend API
     const claimToSave = getClaimFromRow(row);
-    BillingService.saveClaimsToApi([claimToSave]);
+    BillingService.saveStaffClaim(claimToSave, currentCollegeId);
+    try {
+      BillingService.saveClaimsToApi([claimToSave], currentCollegeId);
+    } catch (e) {
+      console.warn("Could not save claim to API:", e);
+    }
 
     setBillingRows((prev) =>
       prev.map((r) =>
@@ -1730,21 +2023,28 @@ export default function Billing() {
     priceSet: BillingPriceSet,
     target: "all" | "selected" | "none"
   ) => {
-    const updatedSets = BillingService.getPriceSets();
+    const updatedSets = BillingService.getPriceSets(currentCollegeId);
     setPriceSets(updatedSets);
     setActivePriceSet(priceSet);
 
     if (target === "none") return;
 
-    const targetRows = target === "selected" ? selectedRows : billingRows;
+    // Filter out APPROVED claims to preserve officially approved bills
+    // Also protect SUBMITTED claims when applying broadly to 'all' so submitted rates are retained
+    const rawTargetRows = target === "selected" ? selectedRows : billingRows;
+    const targetRows = rawTargetRows.filter((r) => {
+      if (r.claimStatus === "APPROVED") return false;
+      if (target === "all" && r.claimStatus === "SUBMITTED") return false;
+      return true;
+    });
     const targetIds = new Set(targetRows.map((r) => r.id));
     const targetStaffIds = new Set(targetRows.map((r) => r.staffId));
 
     // Synchronize to localStorage claims immediately
-    const existingClaims = BillingService.getStaffClaims();
+    const existingClaims = BillingService.getStaffClaims(undefined, currentCollegeId);
     let claimsModified = false;
     existingClaims.forEach((c) => {
-      if (targetStaffIds.has(c.staffId) || targetIds.has(c.id)) {
+      if ((targetStaffIds.has(c.staffId) || targetIds.has(c.id)) && c.status !== "APPROVED") {
         c.priceSetId = priceSet.id;
         c.priceSetName = priceSet.name;
         c.showPricingToStaff = priceSet.showPricingToStaff;
@@ -1758,12 +2058,12 @@ export default function Billing() {
       }
     });
     if (claimsModified) {
-      BillingService.saveStaffClaims(existingClaims);
+      BillingService.saveStaffClaims(existingClaims, currentCollegeId);
     }
 
     setBillingRows((prev) =>
       prev.map((r) => {
-        if (!targetIds.has(r.id)) return r;
+        if (!targetIds.has(r.id) || r.claimStatus === "APPROVED" || (target === "all" && r.claimStatus === "SUBMITTED")) return r;
         const isMod = r.roleType === "moderator" || r.roleType === "external";
         return {
           ...r,
@@ -1784,28 +2084,84 @@ export default function Billing() {
     );
   };
 
-  // Bulk assign price set to selected or all rows
+  // Bulk assign price set to selected rows (or update active default if none selected)
   const handleBulkAssignPriceSet = (targetSetId: string) => {
-    const targetSet = priceSets.find((s) => s.id === targetSetId) || activePriceSet;
-    const targetRows = selectedRows.length > 0 ? selectedRows : billingRows;
+    const idLower = String(targetSetId).trim().toLowerCase();
+    const targetSet =
+      priceSets.find(
+        (s) =>
+          s.id === targetSetId ||
+          s.id?.toLowerCase() === idLower ||
+          (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+          (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      ) || activePriceSet;
+    setActivePriceSet(targetSet);
+    setShowPriceSetDropdown(false);
 
-    if (targetRows.length === 0) {
+    // If no rows are checked, set this as the default price set and update non-approved faculty rows automatically
+    if (selectedRows.length === 0) {
+      const updatedSets = priceSets.map((s) => ({
+        ...s,
+        isDefault: s.id === targetSet.id,
+      }));
+      setPriceSets(updatedSets);
+      BillingService.savePriceSetToApi({ ...targetSet, isDefault: true, collegeId: currentCollegeId });
+      BillingService.savePriceSets(updatedSets, currentCollegeId);
+
+      setBillingRows((prev) =>
+        prev.map((r) => {
+          if (r.claimStatus === "APPROVED" || r.claimStatus === "SUBMITTED") return r;
+          const isMod = r.roleType === "moderator" || r.roleType === "external";
+          return {
+            ...r,
+            priceSetId: targetSet.id,
+            priceSetName: targetSet.name,
+            showPricingToStaff: targetSet.showPricingToStaff,
+            seniorSupRate: targetSet.seniorSupRate,
+            juniorSupRate: targetSet.juniorSupRate,
+            paperRate: isMod ? targetSet.moderationRate : targetSet.theoryAssessmentRate,
+            owpRate: targetSet.owpRate,
+            twRate: targetSet.twRate,
+            ttRate: targetSet.ttRate,
+            travelRate: targetSet.travelAllowanceRate,
+            capRate: targetSet.capAllowanceRate,
+            isModified: true,
+          };
+        })
+      );
+
       Swal.fire({
-        icon: "warning",
-        title: "No Rows to Apply",
-        text: "Please select rows or load faculty data first.",
+        icon: "success",
+        title: "Default Price Set Changed",
+        text: `Active default rate set is now "${targetSet.name}". Rates have been updated automatically across unsubmitted faculty.`,
+        showConfirmButton: false,
+        timer: 2000,
       });
       return;
     }
 
-    const targetIds = new Set(targetRows.map((r) => r.id));
-    const targetStaffIds = new Set(targetRows.map((r) => r.staffId));
+    // Filter out APPROVED claims to preserve sanctioned totals and bill numbers
+    const eligibleRows = selectedRows.filter((r) => r.claimStatus !== "APPROVED");
+    const approvedSkippedCount = selectedRows.length - eligibleRows.length;
+
+    if (eligibleRows.length === 0) {
+      Swal.fire({
+        icon: "warning",
+        title: "Approved Bills Protected",
+        text: "All selected faculty member(s) already have APPROVED bills. Their rates and sanction amounts are permanently locked.",
+      });
+      return;
+    }
+
+    const targetIds = new Set(eligibleRows.map((r) => r.id));
+    const targetStaffIds = new Set(eligibleRows.map((r) => r.staffId));
 
     // Synchronize to localStorage claims immediately
-    const existingClaims = BillingService.getStaffClaims();
+    const existingClaims = BillingService.getStaffClaims(selectedChartId || selectedExamId || undefined, currentCollegeId);
     let claimsModified = false;
     existingClaims.forEach((c) => {
-      if (targetStaffIds.has(c.staffId) || targetIds.has(c.id)) {
+      if ((targetStaffIds.has(c.staffId) || targetIds.has(c.id)) && c.status !== "APPROVED") {
         c.priceSetId = targetSet.id;
         c.priceSetName = targetSet.name;
         c.showPricingToStaff = targetSet.showPricingToStaff;
@@ -1819,12 +2175,12 @@ export default function Billing() {
       }
     });
     if (claimsModified) {
-      BillingService.saveStaffClaims(existingClaims);
+      BillingService.saveStaffClaims(existingClaims, currentCollegeId);
     }
 
     setBillingRows((prev) =>
       prev.map((r) => {
-        if (!targetIds.has(r.id)) return r;
+        if (!targetIds.has(r.id) || r.claimStatus === "APPROVED") return r;
         const isMod = r.roleType === "moderator" || r.roleType === "external";
         return {
           ...r,
@@ -1844,65 +2200,124 @@ export default function Billing() {
       })
     );
 
-    setShowPriceSetDropdown(false);
+    const message = approvedSkippedCount > 0
+      ? `Applied "${targetSet.name}" to ${eligibleRows.length} faculty! (${approvedSkippedCount} approved bill(s) were protected & unchanged)`
+      : `Applied "${targetSet.name}" to ${eligibleRows.length} selected faculty!`;
 
     Swal.fire({
       icon: "success",
       title: "Price Set Applied",
-      text: `Applied "${targetSet.name}" to ${targetRows.length} faculty!`,
+      text: message,
       showConfirmButton: false,
       timer: 2000,
     });
   };
 
   // Assign individual row to a specific price set
-  const handleAssignPriceSetToRow = (rowId: string, targetSetId: string) => {
-    const targetSet = priceSets.find((s) => s.id === targetSetId) || activePriceSet;
+  const handleAssignPriceSetToRow = async (rowId: string, targetSetId: string) => {
+    const idLower = String(targetSetId).trim().toLowerCase();
+    const targetSet =
+      priceSets.find(
+        (s) =>
+          s.id === targetSetId ||
+          s.id?.toLowerCase() === idLower ||
+          (idLower === "pset_standard_ug" && s.name.toLowerCase().includes("standard")) ||
+          (idLower === "pset_pg_master" && s.name.toLowerCase().includes("pg")) ||
+          (idLower === "pset_external_visiting" && s.name.toLowerCase().includes("external"))
+      ) || activePriceSet;
     const row = billingRows.find((r) => r.id === rowId);
 
-    if (row) {
-      const existingClaims = BillingService.getStaffClaims();
-      let claimsModified = false;
-      existingClaims.forEach((c) => {
-        if (c.staffId === row.staffId || c.id === row.id) {
-          c.priceSetId = targetSet.id;
-          c.priceSetName = targetSet.name;
-          c.showPricingToStaff = targetSet.showPricingToStaff;
-          c.seniorSupRate = targetSet.seniorSupRate;
-          c.juniorSupRate = targetSet.juniorSupRate;
-          c.paperRate = targetSet.theoryAssessmentRate;
-          c.owpRate = targetSet.owpRate;
-          c.twRate = targetSet.twRate;
-          c.ttRate = targetSet.ttRate;
-          claimsModified = true;
-        }
+    if (!row) return;
+
+    if (row.claimStatus === "APPROVED") {
+      Swal.fire({
+        icon: "warning",
+        title: "Bill Approved & Locked",
+        text: "This bill has already been approved and sanctioned. The rate set cannot be changed.",
       });
-      if (claimsModified) {
-        BillingService.saveStaffClaims(existingClaims);
-      }
+      return;
     }
 
+    const isMod = row.roleType === "moderator" || row.roleType === "external";
+    const newPaperRate = isMod ? targetSet.moderationRate : targetSet.theoryAssessmentRate;
+
+    // Synchronize every paper / book evaluation item to match the new Price Set
+    const updatedPaperItems = (row.paperItems || []).map((it) => ({
+      ...it,
+      rate: newPaperRate,
+      theoryRate: newPaperRate,
+      twRate: targetSet.twRate,
+      practicalRate: targetSet.practicalRate,
+      oralRate: targetSet.oralRate,
+      projectOralRate: targetSet.projectOralRate,
+      meRate: targetSet.meRate,
+      ttRate: targetSet.ttRate,
+      total:
+        (Number(it.theoryCount ?? it.count) || 0) * newPaperRate +
+        (Number(it.twCount) || 0) * targetSet.twRate +
+        (Number(it.practicalCount !== undefined ? it.practicalCount : (it.owpCount || 0)) || 0) * (targetSet.practicalRate || 10) +
+        (Number(it.oralCount) || 0) * (targetSet.oralRate || 10) +
+        (Number(it.projectOralCount) || 0) * (targetSet.projectOralRate || 25) +
+        (Number(it.meCount) || 0) * (targetSet.meRate || 100) +
+        (Number(it.ttCount) || 0) * (targetSet.ttRate || 4),
+    }));
+
+    const updatedRow: UnifiedBillingRow = {
+      ...row,
+      priceSetId: targetSet.id,
+      priceSetName: targetSet.name,
+      showPricingToStaff: targetSet.showPricingToStaff,
+      seniorSupRate: targetSet.seniorSupRate,
+      juniorSupRate: targetSet.juniorSupRate,
+      paperRate: newPaperRate,
+      owpRate: targetSet.owpRate,
+      twRate: targetSet.twRate,
+      ttRate: targetSet.ttRate,
+      practicalRate: targetSet.practicalRate,
+      oralRate: targetSet.oralRate,
+      projectOralRate: targetSet.projectOralRate,
+      meRate: targetSet.meRate,
+      travelRate: targetSet.travelAllowanceRate,
+      capRate: targetSet.capAllowanceRate,
+      paperItems: updatedPaperItems,
+      isModified: true,
+    };
+    const rowTot = calculateRowTotal(updatedRow);
+    updatedRow.total = rowTot;
+
     setBillingRows((prev) =>
-      prev.map((r) => {
-        if (r.id !== rowId) return r;
-        const isMod = r.roleType === "moderator" || r.roleType === "external";
-        return {
-          ...r,
-          priceSetId: targetSet.id,
-          priceSetName: targetSet.name,
-          showPricingToStaff: targetSet.showPricingToStaff,
-          seniorSupRate: targetSet.seniorSupRate,
-          juniorSupRate: targetSet.juniorSupRate,
-          paperRate: isMod ? targetSet.moderationRate : targetSet.theoryAssessmentRate,
-          owpRate: targetSet.owpRate,
-          twRate: targetSet.twRate,
-          ttRate: targetSet.ttRate,
-          travelRate: targetSet.travelAllowanceRate,
-          capRate: targetSet.capAllowanceRate,
-          isModified: true,
-        };
-      })
+      prev.map((r) => (r.id === rowId ? updatedRow : r))
     );
+
+    // Create / update claim with new price set
+    const claim = getClaimFromRow(updatedRow);
+    claim.priceSetId = targetSet.id;
+    claim.priceSetName = targetSet.name;
+    claim.showPricingToStaff = targetSet.showPricingToStaff;
+    claim.seniorSupRate = targetSet.seniorSupRate;
+    claim.juniorSupRate = targetSet.juniorSupRate;
+    claim.paperRate = newPaperRate;
+    claim.owpRate = targetSet.owpRate;
+    claim.twRate = targetSet.twRate;
+    claim.ttRate = targetSet.ttRate;
+    claim.practicalRate = targetSet.practicalRate;
+    claim.oralRate = targetSet.oralRate;
+    claim.projectOralRate = targetSet.projectOralRate;
+    claim.meRate = targetSet.meRate;
+    claim.travelRate = targetSet.travelAllowanceRate;
+    claim.capRate = targetSet.capAllowanceRate;
+    claim.paperItems = updatedPaperItems;
+    claim.grandTotal = rowTot;
+    claim.amountInWords = numberToWords(rowTot);
+
+    BillingService.saveStaffClaim(claim, currentCollegeId);
+
+    // Persist to API so backend database has PriceSetId immediately
+    try {
+      await BillingService.saveClaimsToApi([claim], currentCollegeId);
+    } catch (e) {
+      console.warn("Could not persist price set assignment to API:", e);
+    }
   };
 
   // Quick toggle staff pricing visibility across selected or all rows
@@ -1912,7 +2327,7 @@ export default function Billing() {
       ...activePriceSet,
       showPricingToStaff: newVisibility,
     };
-    BillingService.savePriceSet(updatedSet);
+    BillingService.savePriceSet(updatedSet, currentCollegeId);
     setActivePriceSet(updatedSet);
     setPriceSets((prev) => prev.map((s) => (s.id === updatedSet.id ? updatedSet : s)));
 
@@ -1921,7 +2336,7 @@ export default function Billing() {
     const targetStaffIds = new Set(targetRows.map((r) => r.staffId));
 
     // Synchronize to localStorage claims immediately
-    const existingClaims = BillingService.getStaffClaims();
+    const existingClaims = BillingService.getStaffClaims(undefined, currentCollegeId);
     let claimsModified = false;
     existingClaims.forEach((c) => {
       if (targetStaffIds.has(c.staffId) || targetIds.has(c.id)) {
@@ -1930,7 +2345,7 @@ export default function Billing() {
       }
     });
     if (claimsModified) {
-      BillingService.saveStaffClaims(existingClaims);
+      BillingService.saveStaffClaims(existingClaims, currentCollegeId);
     }
 
     setBillingRows((prev) =>
@@ -1964,22 +2379,51 @@ export default function Billing() {
   const getClaimFromRow = useCallback(
     (row: UnifiedBillingRow): StaffClaimResponse => {
       const rowStaffId = (row.staffId || row.id || "").trim().toLowerCase();
-      const existing =
-        BillingService.getStaffClaimById(row.claimId || "") ||
-        BillingService.getStaffClaims().find(
-          (c) =>
-            (c.staffId && c.staffId.toLowerCase() === rowStaffId) ||
-            (row.email && c.email && c.email.trim().toLowerCase() === row.email.trim().toLowerCase()) ||
-            (row.name && c.staffName && c.staffName.trim().toLowerCase() === row.name.trim().toLowerCase())
-        );
+      const activeSessionTarget = selectedChartId || selectedExamId || undefined;
+      const allSessionClaims = BillingService.getStaffClaims(activeSessionTarget, currentCollegeId);
+
+      // Strict matching for this specific active session and academic year
+      const existing = allSessionClaims.find((c) => {
+        const staffMatch =
+          (c.staffId && c.staffId.toLowerCase() === rowStaffId) ||
+          (row.isExternal && row.email && c.email && c.email.trim().toLowerCase() === row.email.trim().toLowerCase());
+        if (!staffMatch) return false;
+
+        // Strictly isolate by Academic Year
+        if (ayid && c.ayid && c.ayid.toString().toLowerCase() !== ayid.toString().toLowerCase()) {
+          return false;
+        }
+
+        if (selectedChartId) {
+          return !!c.dutyChartId && c.dutyChartId.toLowerCase() === selectedChartId.toLowerCase();
+        }
+        if (selectedExamId) {
+          return (
+            (!!c.examId && c.examId.toLowerCase() === selectedExamId.toLowerCase()) ||
+            (!!c.dutyChartId && c.dutyChartId.toLowerCase() === selectedExamId.toLowerCase())
+          );
+        }
+        return false;
+      });
 
       const total = calculateRowTotal(row);
+      const isSameSessionClaim = !!existing;
+
+      // Always preserve existing claim id if present, otherwise generate a fresh valid GUID
+      const claimId = isSameSessionClaim
+        ? ensureValidGuid(existing.id)
+        : (row.claimId ? ensureValidGuid(row.claimId) : ensureValidGuid());
+      const claimToken = isSameSessionClaim && existing.token ? existing.token : (row.claimToken || BillingService.generateClaimToken());
 
       return {
-        id: ensureValidGuid(existing?.id || row.claimId),
-        token: row.claimToken || existing?.token || BillingService.generateClaimToken(),
-        dutyChartId: selectedChartId || existing?.dutyChartId || "",
-        sessionName: currentChartSummary?.name || examTitle || existing?.sessionName || "Examination Session",
+        id: claimId,
+        collegeId: currentCollegeId,
+        token: claimToken,
+        dutyChartId: selectedChartId || selectedExamId || "",
+        examId: selectedExamId || undefined,
+        sessionName: selectedChartId
+          ? (currentChartSummary?.name || "Supervision Session")
+          : (examTitle || "Examination Session"),
         sessionHalf: currentChartSummary?.half || "",
         sessionDates: currentChartSummary
           ? `${currentChartSummary.fromDate} to ${currentChartSummary.toDate}`
@@ -1996,59 +2440,59 @@ export default function Billing() {
         collegeName: collegeInfo.name || "Self College",
 
         roleType: row.roleType,
-        travelDays: existing?.travelDays !== undefined ? existing.travelDays : (Number(row.travelDays) || 0),
+        travelDays: Number(row.travelDays) || 0,
         travelRate: Number(row.travelRate) || billingRates.travelAllowanceRate,
-        travelDates: existing?.travelDates || row.travelDates || "",
-        capDays: existing?.capDays !== undefined ? existing.capDays : (Number(row.capDays) || 0),
+        travelDates: row.travelDates || existing?.travelDates || "",
+        capDays: Number(row.capDays) || 0,
         capRate: Number(row.capRate) || billingRates.capAllowanceRate,
 
         assignedSeniorSupDays: Number(row.seniorSupDays) || 0,
         assignedSeniorSupDates: row.seniorSupDates || "",
         assignedJuniorSupDays: Number(row.juniorSupDays) || 0,
         assignedJuniorSupDates: row.juniorSupDates || "",
-        attendedSeniorSupDays: existing?.attendedSeniorSupDays !== undefined ? existing.attendedSeniorSupDays : (Number(row.seniorSupDays) || 0),
+        attendedSeniorSupDays: Number(row.seniorSupDays) || 0,
         seniorSupRate: Number(row.seniorSupRate) || billingRates.seniorSupRate,
-        attendedJuniorSupDays: existing?.attendedJuniorSupDays !== undefined ? existing.attendedJuniorSupDays : (Number(row.juniorSupDays) || 0),
+        attendedJuniorSupDays: Number(row.juniorSupDays) || 0,
         juniorSupRate: Number(row.juniorSupRate) || billingRates.juniorSupRate,
 
-        paperCount: existing?.paperCount !== undefined ? existing.paperCount : (row.paperCount || 0),
-        paperSubject: existing?.paperSubject || row.paperSubject || "",
-        paperSemester: existing?.paperSemester || row.paperSemester || "Sem-3",
+        paperCount: Number(row.paperCount) || 0,
+        paperSubject: row.paperSubject || existing?.paperSubject || "",
+        paperSemester: row.paperSemester || existing?.paperSemester || "Sem-3",
         paperRate:
-          row.paperRate ||
+          Number(row.paperRate) ||
           (row.roleType === "moderator" || row.roleType === "external"
             ? billingRates.moderationRate
             : billingRates.theoryAssessmentRate),
 
-        owpCount: existing?.owpCount !== undefined ? existing.owpCount : (row.owpCount || 0),
-        owpSubject: existing?.owpSubject || row.owpSubject || "",
-        owpSemester: existing?.owpSemester || row.owpSemester || "Sem-3",
-        owpRate: row.owpRate || billingRates.owpRate,
+        owpCount: Number(row.owpCount) || 0,
+        owpSubject: row.owpSubject || existing?.owpSubject || "",
+        owpSemester: row.owpSemester || existing?.owpSemester || "Sem-3",
+        owpRate: Number(row.owpRate) || billingRates.owpRate,
 
-        practicalCount: existing?.practicalCount !== undefined ? existing.practicalCount : (row.practicalCount !== undefined ? row.practicalCount : row.owpCount),
-        practicalRate: row.practicalRate || row.owpRate || billingRates.owpRate,
-        oralCount: existing?.oralCount !== undefined ? existing.oralCount : (row.oralCount || 0),
-        oralRate: row.oralRate || billingRates.oralRate || 10,
-        projectOralCount: existing?.projectOralCount !== undefined ? existing.projectOralCount : (row.projectOralCount || 0),
-        projectOralRate: row.projectOralRate || billingRates.projectOralRate || 25,
-        meCount: existing?.meCount !== undefined ? existing.meCount : (row.meCount || 0),
-        meRate: row.meRate || billingRates.meRate || 100,
-        paperItems: existing?.paperItems && existing.paperItems.length > 0 ? existing.paperItems : row.paperItems,
+        practicalCount: Number(row.practicalCount !== undefined ? row.practicalCount : row.owpCount) || 0,
+        practicalRate: Number(row.practicalRate || row.owpRate) || billingRates.owpRate,
+        oralCount: Number(row.oralCount) || 0,
+        oralRate: Number(row.oralRate) || billingRates.oralRate || 10,
+        projectOralCount: Number(row.projectOralCount) || 0,
+        projectOralRate: Number(row.projectOralRate) || billingRates.projectOralRate || 25,
+        meCount: Number(row.meCount) || 0,
+        meRate: Number(row.meRate) || billingRates.meRate || 100,
+        paperItems: (row.paperItems && row.paperItems.length > 0) ? row.paperItems : existing?.paperItems,
 
-        twCount: existing?.twCount !== undefined ? existing.twCount : (row.twCount || 0),
-        twSubject: existing?.twSubject || row.twSubject || "",
-        twRate: row.twRate || billingRates.twRate,
+        twCount: Number(row.twCount) || 0,
+        twSubject: row.twSubject || existing?.twSubject || "",
+        twRate: Number(row.twRate) || billingRates.twRate,
 
-        ttCount: existing?.ttCount !== undefined ? existing.ttCount : (row.ttCount || 0),
-        ttSubject: existing?.ttSubject || row.ttSubject || "",
-        ttRate: row.ttRate || billingRates.ttRate,
+        ttCount: Number(row.ttCount) || 0,
+        ttSubject: row.ttSubject || existing?.ttSubject || "",
+        ttRate: Number(row.ttRate) || billingRates.ttRate,
 
-        otherAmount: existing?.otherAmount !== undefined ? existing.otherAmount : (Number(row.otherAmount) || 0),
-        otherDescription: existing?.otherDescription || row.otherDescription || "",
+        otherAmount: Number(row.otherAmount) || 0,
+        otherDescription: row.otherDescription || existing?.otherDescription || "",
 
-        bankAccNo: existing?.bankAccNo || row.bankAccNo || "",
-        bankName: existing?.bankName || row.bankName || "",
-        ifscCode: existing?.ifscCode || row.ifscCode || "",
+        bankAccNo: row.bankAccNo || existing?.bankAccNo || "",
+        bankName: row.bankName || existing?.bankName || "",
+        ifscCode: row.ifscCode || existing?.ifscCode || "",
 
         grandTotal: total,
         amountInWords: numberToWords(total),
@@ -2075,6 +2519,7 @@ export default function Billing() {
       calculateRowTotal,
       collegeInfo.name,
       currentChartSummary,
+      currentCollegeId,
       examTitle,
       selectedChartId,
       billingRates,
@@ -2086,91 +2531,107 @@ export default function Billing() {
   const handleOpenSendEmailModal = async (targetRow?: UnifiedBillingRow) => {
     let targets: UnifiedBillingRow[] = [];
     if (targetRow) {
+      if (!targetRow.isAssignedInCurrentChart) {
+        Swal.fire({
+          icon: "warning",
+          title: "Staff Not Assigned",
+          text: `${targetRow.name} is not assigned to this ${selectedChartId ? "supervision letter session" : "exam"}. Remuneration claim links can only be dispatched to assigned staff members.`,
+        });
+        return;
+      }
       targets = [targetRow];
     } else {
-      targets = selectedRows.length > 0 ? selectedRows : filteredRows;
+      const pool = selectedRows.length > 0 ? selectedRows : filteredRows;
+      targets = pool.filter((r) => !!r.isAssignedInCurrentChart);
     }
 
     if (targets.length === 0) {
       Swal.fire({
         icon: "warning",
-        title: "No Staff Selected",
-        text: "Please select one or more staff members to send the claim link.",
+        title: "No Assigned Staff",
+        text: `No assigned staff members found in this ${selectedChartId ? "supervision letter session" : "exam"} to send claim emails to.`,
       });
       return;
     }
 
-    const validEmailTargets = targets.filter((r) => !!r.email && r.email.trim());
-    const missingEmailTargets = targets.filter((r) => !r.email || !r.email.trim());
+    // Filter out already approved claims so finalized bills are never demoted back to LINK_SENT
+    const approvedTargets = targets.filter((r) => r.claimStatus === "APPROVED");
+    const eligibleTargets = targets.filter((r) => r.claimStatus !== "APPROVED");
+
+    if (eligibleTargets.length === 0) {
+      Swal.fire({
+        icon: "info",
+        title: "Already Approved",
+        text:
+          targets.length === 1
+            ? `${targets[0].name}'s claim is already Approved with an official bill. Claim link cannot be resent.`
+            : "All selected staff members already have Approved claims and generated bills. Approved claims cannot be demoted to Link Sent.",
+      });
+      return;
+    }
+
+    const validEmailTargets = eligibleTargets.filter((r) => !!r.email && r.email.trim());
+    const missingEmailTargets = eligibleTargets.filter((r) => !r.email || !r.email.trim());
+
+    if (validEmailTargets.length === 0) {
+      Swal.fire({
+        icon: "warning",
+        title: "Email Required",
+        text:
+          eligibleTargets.length === 1
+            ? `Please enter a valid email address for ${eligibleTargets[0].name} before sending the claim mail.`
+            : "None of the selected staff members have an email address configured. Please provide email addresses first.",
+      });
+      return;
+    }
 
     const confirm = await Swal.fire({
-      title: targets.length === 1 ? `Send Claim Link to ${targets[0].name}?` : `Send Claim Links (${targets.length} Staff)?`,
+      title:
+        validEmailTargets.length === 1
+          ? `Send Claim Mail to ${validEmailTargets[0].name}?`
+          : `Send Claim Mail (${validEmailTargets.length} Staff)?`,
       html: `<div style="text-align: left; font-size: 13px;">
-        <p>Prepare and dispatch remuneration claim links for <b>${targets.length}</b> staff member${targets.length === 1 ? "" : "s"}?</p>
+        <p>Prepare and dispatch remuneration claim links via email for <b>${validEmailTargets.length}</b> staff member${validEmailTargets.length === 1 ? "" : "s"}?</p>
         <div style="margin-top: 10px; padding: 10px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; color: #166534; font-size: 12px;">
-          ✉️ <b>${validEmailTargets.length}</b> staff member(s) with valid email addresses ready for direct SMTP dispatch.
-          ${missingEmailTargets.length > 0 ? `<br/><span style="color: #b45309; margin-top: 4px; display: inline-block;">⚠️ <b>${missingEmailTargets.length}</b> staff missing email (link will be created for manual copy).</span>` : ""}
+          <b>${validEmailTargets.length}</b> staff member(s) with valid email addresses will receive their claim link via SMTP email.
+          ${missingEmailTargets.length > 0 ? `<br/><span style="color: #b45309; margin-top: 4px; display: inline-block;"><b>${missingEmailTargets.length}</b> staff missing email will be skipped.</span>` : ""}
+          ${approvedTargets.length > 0 ? `<br/><span style="color: #047857; margin-top: 4px; display: inline-block;"><b>${approvedTargets.length}</b> already Approved claim(s) will remain safely Approved.</span>` : ""}
         </div>
       </div>`,
       icon: "question",
       showCancelButton: true,
-      showDenyButton: true,
       confirmButtonColor: "#10b981",
-      denyButtonColor: "#4f46e5",
       cancelButtonColor: "#6b7280",
-      confirmButtonText: "🚀 Send Emails Now (1-Click)",
-      denyButtonText: "📋 View & Copy Links",
+      confirmButtonText: "Send Claim Mail",
       cancelButtonText: "Cancel",
     });
 
-    if (!confirm.isConfirmed && !confirm.isDenied) return;
+    if (!confirm.isConfirmed) return;
 
-    // Build claim records and prepare links
-    const baseUrl = `${window.location.origin}${import.meta.env.BASE_URL}billing-claim`;
-    const linksList: Array<{
-      staffId: string;
-      name: string;
-      email: string;
-      link: string;
-      token: string;
-      claimId?: string;
-      roleType?: string;
-      sessionName?: string;
-      dutyChartId?: string;
-    }> = [];
-
+    // Build claim records and prepare links for valid email targets
     const updatedRowsMap: Record<string, Partial<UnifiedBillingRow>> = {};
     const claimsToPersist: StaffClaimResponse[] = [];
+    const tokensToSend: string[] = [];
 
-    targets.forEach((r) => {
+    validEmailTargets.forEach((r) => {
       const claim = getClaimFromRow(r);
-      const isResend = r.claimStatus === "SUBMITTED" || r.claimStatus === "LINK_SENT" || r.claimStatus === "STOPPED";
+      const isResend =
+        r.claimStatus === "SUBMITTED" ||
+        r.claimStatus === "LINK_SENT" ||
+        r.claimStatus === "STOPPED";
       const token = isResend ? BillingService.generateClaimToken() : claim.token;
-      const fullLink = `${baseUrl}#${token}`;
-
-      const isExt = r.roleType === "external" || r.isExternal;
       const email = r.email ? r.email.trim() : "";
 
       const savedClaim = BillingService.saveStaffClaim({
         ...claim,
+        collegeId: currentCollegeId,
         email: email,
         token: token,
         status: "LINK_SENT",
         sentAt: new Date().toISOString(),
-      });
+      }, currentCollegeId);
       claimsToPersist.push(savedClaim);
-
-      linksList.push({
-        staffId: r.id,
-        name: r.name,
-        email: email,
-        link: fullLink,
-        token,
-        claimId: savedClaim.id,
-        roleType: r.roleType,
-        sessionName: currentChartSummary?.name || examTitle,
-        dutyChartId: selectedChartId,
-      });
+      tokensToSend.push(token);
 
       updatedRowsMap[r.id] = {
         claimId: savedClaim.id,
@@ -2182,259 +2643,48 @@ export default function Billing() {
 
     // Save tokens and claims to backend API database
     if (claimsToPersist.length > 0) {
-      await BillingService.saveClaimsToApi(claimsToPersist);
+      try {
+        await BillingService.saveClaimsToApi(claimsToPersist, currentCollegeId);
+      } catch (e) {
+        console.warn("Could not pre-save claim to API:", e);
+      }
     }
 
     setBillingRows((prev) =>
       prev.map((r) => (updatedRowsMap[r.id] ? { ...r, ...updatedRowsMap[r.id] } : r))
     );
 
-    setSentLinksList(linksList);
-
-    // If 1-Click Send clicked:
-    if (confirm.isConfirmed) {
-      const validRecipients = linksList.filter((it) => !!it.email);
-      if (validRecipients.length === 0) {
-        setShowSendEmailModal(true);
-        Swal.fire({
-          icon: "warning",
-          title: "Emails Required",
-          text: "No email addresses found for the selected staff. The link register has been opened for manual copying.",
-        });
-        return;
-      }
-
-      try {
-        setIsSendingBatchEmail(true);
-        const tokens = validRecipients.map((it) => it.token);
-        const res = await BillingService.sendBatchClaimEmails(tokens, getClaimPortalAppUrl());
-
-        if (res.sentCount > 0) {
-          Swal.fire({
-            icon: "success",
-            title: "Claim Emails Dispatched!",
-            html: `<div style="text-align: left; font-size: 13px;">
-              <p>Successfully dispatched remuneration claim links to <b>${res.sentCount}</b> staff member(s) via SMTP email!</p>
-              ${missingEmailTargets.length > 0 ? `<p style="margin-top: 6px; color: #b45309; font-size: 11px;">Note: ${missingEmailTargets.length} staff member(s) had no email address. The link sheet has been opened to copy their links manually.</p>` : ""}
-            </div>`,
-            showConfirmButton: true,
-            confirmButtonColor: "#10b981",
-            confirmButtonText: "Done",
-          });
-
-          if (missingEmailTargets.length > 0) {
-            setShowSendEmailModal(true);
-          }
-        } else {
-          setShowSendEmailModal(true);
-          Swal.fire({
-            icon: "warning",
-            title: "Email Dispatch Notice",
-            html: `<div style="text-align: left; font-size: 13px;">${res.message || "Emails could not be dispatched via SMTP. A dispatch list with direct links has been opened."}</div>`,
-          });
-        }
-      } catch (err: any) {
-        setShowSendEmailModal(true);
-        Swal.fire({
-          icon: "error",
-          title: "Dispatch Error",
-          text: "Could not send batch emails via server. The link list has been opened for manual copying.",
-        });
-      } finally {
-        setIsSendingBatchEmail(false);
-      }
-    } else {
-      // User clicked "📋 View & Copy Links"
-      setShowSendEmailModal(true);
-    }
-  };
-
-  // Update recipient email directly inside the sent links modal
-  const handleUpdateSentEmail = (idx: number, newEmail: string) => {
-    setSentLinksList((prev) => {
-      const next = [...prev];
-      if (next[idx]) {
-        next[idx] = { ...next[idx], email: newEmail };
-      }
-      return next;
-    });
-
-    const targetId = sentLinksList[idx]?.staffId;
-    if (targetId) {
-      setBillingRows((prev) =>
-        prev.map((r) => (r.id === targetId ? { ...r, email: newEmail, isModified: true } : r))
-      );
-    }
-
-    const token = sentLinksList[idx]?.token;
-    if (token) {
-      const existing = BillingService.getStaffClaimByToken(token);
-      if (existing) {
-        BillingService.saveStaffClaim({ ...existing, email: newEmail });
-      }
-    }
-  };
-
-  // Helper to compose mailto URI for instant email sending
-  const getMailtoUrl = (item: { name: string; email: string; link: string }) => {
-    const college = collegeInfo.name || "Exam Section";
-    const subject = encodeURIComponent(`Remuneration Claim Form - ${college}`);
-    const body = encodeURIComponent(
-      `Dear ${item.name},\n\nPlease find your official exam remuneration claim link below:\n\n🔗 Claim Form Link:\n${item.link}\n\nPlease click the link to confirm your duty attendances, enter your evaluated subject details and bank account for remuneration credit.\n\nRegards,\nExam Section\n${college}`
-    );
-    return `mailto:${encodeURIComponent(item.email || "")}?subject=${subject}&body=${body}`;
-  };
-
-  // Automated Server SMTP Dispatch for a single staff member
-  const handleSendSingleEmailViaServer = async (item: {
-    staffId: string;
-    name: string;
-    email: string;
-    link: string;
-    token: string;
-    claimId?: string;
-    roleType?: string;
-    sessionName?: string;
-    dutyChartId?: string;
-  }) => {
-    if (!item.email) {
-      Swal.fire({
-        icon: "warning",
-        title: "Email Required",
-        text: `Please enter an email address for ${item.name}.`,
-      });
-      return;
-    }
-
-    const confirm = await Swal.fire({
-      title: "Send Claim Email?",
-      html: `<div style="text-align: left; font-size: 13px;">
-        <p>Send claim link email via SMTP to <b>${item.name}</b>?</p>
-        <p style="margin-top: 6px; color: #4f46e5;"><b>Recipient:</b> ${item.email}</p>
-      </div>`,
-      icon: "question",
-      showCancelButton: true,
-      confirmButtonColor: "#4f46e5",
-      cancelButtonColor: "#6b7280",
-      confirmButtonText: "Yes, Send Email",
-      cancelButtonText: "Cancel",
-    });
-
-    if (!confirm.isConfirmed) return;
-
-    try {
-      setSendingEmailToken(item.token);
-      const res = await BillingService.sendClaimEmail(
-        item.claimId || null,
-        item.token,
-        getClaimPortalAppUrl(),
-        item.email,
-        item.name,
-        item.roleType || null,
-        item.sessionName || null,
-        item.staffId || null,
-        item.dutyChartId || null,
-      );
-
-      if (res.Success) {
-        Swal.fire({
-          icon: "success",
-          title: "Email Dispatched",
-          text: `Claim link successfully sent to ${item.email}!`,
-          showConfirmButton: false,
-          timer: 2000,
-        });
-
-        setBillingRows((prev) =>
-          prev.map((r) =>
-            r.id === item.staffId || r.claimToken === item.token
-              ? { ...r, claimStatus: "LINK_SENT", claimSentAt: new Date().toISOString() }
-              : r
-          )
-        );
-      } else {
-        Swal.fire({
-          icon: "warning",
-          title: "Email Dispatch Status",
-          html: `<div style="text-align: left; font-size: 13px;">${res.Message || "Could not dispatch email."}</div>`,
-        });
-      }
-    } catch (err: any) {
-      const msg = err?.response?.data?.message || err?.message || "Server error while dispatching email.";
-      Swal.fire({
-        icon: "error",
-        title: "Could Not Send Email",
-        html: `<div style="text-align: left; font-size: 13px;">
-          <p>${msg}</p>
-          <p style="margin-top: 8px; color: #64748b;">
-            Ensure an active SMTP account is set up under <b>Platform > Email Accounts</b>.
-          </p>
-        </div>`,
-      });
-    } finally {
-      setSendingEmailToken(null);
-    }
-  };
-
-  // Automated Server SMTP Dispatch for all recipients in the modal list
-  const handleDispatchAllEmailsViaServer = async () => {
-    const validRecipients = sentLinksList.filter((it) => !!it.email);
-    if (validRecipients.length === 0) {
-      Swal.fire({
-        icon: "warning",
-        title: "No Emails Specified",
-        text: "Please enter email addresses for the staff members in the list.",
-      });
-      return;
-    }
-
-    const confirm = await Swal.fire({
-      title: "Dispatch All Claim Emails?",
-      html: `<div style="text-align: left; font-size: 13px;">
-        <p>Are you sure you want to dispatch claim links to <b>${validRecipients.length}</b> staff member(s) via SMTP?</p>
-      </div>`,
-      icon: "question",
-      showCancelButton: true,
-      confirmButtonColor: "#10b981",
-      cancelButtonColor: "#6b7280",
-      confirmButtonText: "Yes, Send All",
-      cancelButtonText: "Cancel",
-    });
-
-    if (!confirm.isConfirmed) return;
-
     try {
       setIsSendingBatchEmail(true);
-      const tokens = validRecipients.map((it) => it.token);
-      const res = await BillingService.sendBatchClaimEmails(tokens, getClaimPortalAppUrl());
+      const res = await BillingService.sendBatchClaimEmails(
+        tokensToSend,
+        getClaimPortalAppUrl()
+      );
 
       if (res.sentCount > 0) {
         Swal.fire({
           icon: "success",
-          title: "Emails Dispatched!",
-          text: `Successfully dispatched claim links to ${res.sentCount} staff member${res.sentCount === 1 ? "" : "s"}!`,
+          title: "Claim Emails Dispatched!",
+          html: `<div style="text-align: left; font-size: 13px;">
+            <p>Successfully dispatched remuneration claim links to <b>${res.sentCount}</b> staff member(s) via SMTP email!</p>
+            ${missingEmailTargets.length > 0 ? `<p style="margin-top: 6px; color: #b45309; font-size: 11px;">Note: ${missingEmailTargets.length} staff member(s) were skipped due to missing email address.</p>` : ""}
+          </div>`,
+          showConfirmButton: true,
+          confirmButtonColor: "#10b981",
+          confirmButtonText: "Done",
         });
-
-        setBillingRows((prev) =>
-          prev.map((r) => {
-            const match = validRecipients.find((v) => v.staffId === r.id || v.token === r.claimToken);
-            return match
-              ? { ...r, claimStatus: "LINK_SENT", claimSentAt: new Date().toISOString() }
-              : r;
-          })
-        );
       } else {
         Swal.fire({
           icon: "warning",
-          title: "Email Dispatch Status",
-          html: `<div style="text-align: left; font-size: 13px;">${res.message || "No emails could be sent."}</div>`,
+          title: "Email Dispatch Notice",
+          html: `<div style="text-align: left; font-size: 13px;">${res.message || "Emails could not be dispatched via SMTP."}</div>`,
         });
       }
     } catch (err: any) {
-      const msg = err?.response?.data?.message || err?.message || "Server error while sending batch email.";
+      const msg = getBillingErrorMessage(err, "Could not send batch emails via server.");
       Swal.fire({
         icon: "error",
-        title: "Batch Email Error",
+        title: "Dispatch Error",
         text: msg,
       });
     } finally {
@@ -2444,14 +2694,17 @@ export default function Billing() {
 
   // Open Review / Correction Modal
   const handleOpenReviewModal = (row: UnifiedBillingRow) => {
+    setActivePdfClaim(null);
+    setShowRatesModal(false);
     const claim = getClaimFromRow(row);
     setActiveReviewClaim(claim);
   };
 
   // Save Admin Corrections / Manual Entry
   const handleSaveReviewCorrections = (updatedClaim: StaffClaimResponse) => {
-    BillingService.saveStaffClaim(updatedClaim);
-    BillingService.updateClaimByAdminToApi(updatedClaim.id, updatedClaim);
+    const claimWithCollege = { ...updatedClaim, collegeId: currentCollegeId };
+    BillingService.saveStaffClaim(claimWithCollege, currentCollegeId);
+    BillingService.updateClaimByAdminToApi(claimWithCollege.id, claimWithCollege);
     setBillingRows((prev) =>
       prev.map((r) =>
         r.staffId === updatedClaim.staffId ||
@@ -2464,6 +2717,10 @@ export default function Billing() {
             claimToken: updatedClaim.token,
             claimStatus: updatedClaim.status,
             claimSubmittedAt: updatedClaim.submittedAt || r.claimSubmittedAt || new Date().toISOString(),
+            priceSetId: updatedClaim.priceSetId || r.priceSetId,
+            priceSetName: updatedClaim.priceSetName || r.priceSetName,
+            showPricingToStaff: updatedClaim.showPricingToStaff ?? r.showPricingToStaff,
+            total: updatedClaim.grandTotal || r.total,
             seniorSupDays: updatedClaim.attendedSeniorSupDays,
             seniorSupRate: updatedClaim.seniorSupRate,
             juniorSupDays: updatedClaim.attendedJuniorSupDays,
@@ -2509,9 +2766,10 @@ export default function Billing() {
   // Approve Claim
   const handleApproveClaim = async (claimToApprove: StaffClaimResponse) => {
     // 1. Ensure claim is saved first so approveClaimInApi / approveClaimByAdmin finds it
-    BillingService.saveStaffClaim(claimToApprove);
+    const claimWithCollege = { ...claimToApprove, collegeId: currentCollegeId };
+    BillingService.saveStaffClaim(claimWithCollege, currentCollegeId);
     try {
-      await BillingService.saveClaimsToApi([claimToApprove]);
+      await BillingService.saveClaimsToApi([claimWithCollege], currentCollegeId);
     } catch (e) {
       console.warn("Could not pre-save claim to API:", e);
     }
@@ -2519,55 +2777,166 @@ export default function Billing() {
     const { claim: approvedClaim, bill } = await BillingService.approveClaimInApi(
       claimToApprove.id,
       user?.name || "Admin",
-      getClaimPortalAppUrl()
+      getClaimPortalAppUrl(),
+      currentCollegeId
     );
+
+    // Merge claimToApprove with approvedClaim to guarantee complete amount bifurcation retention
+    const mergedClaim: StaffClaimResponse = {
+      ...claimToApprove,
+      ...approvedClaim,
+      paperItems:
+        approvedClaim.paperItems && approvedClaim.paperItems.length > 0
+          ? approvedClaim.paperItems
+          : claimToApprove.paperItems || [],
+      attendedSeniorSupDays:
+        approvedClaim.attendedSeniorSupDays ||
+        claimToApprove.attendedSeniorSupDays ||
+        claimToApprove.assignedSeniorSupDays ||
+        0,
+      attendedJuniorSupDays:
+        approvedClaim.attendedJuniorSupDays ||
+        claimToApprove.attendedJuniorSupDays ||
+        claimToApprove.assignedJuniorSupDays ||
+        0,
+      assignedSeniorSupDays:
+        approvedClaim.assignedSeniorSupDays ||
+        claimToApprove.assignedSeniorSupDays ||
+        0,
+      assignedJuniorSupDays:
+        approvedClaim.assignedJuniorSupDays ||
+        claimToApprove.assignedJuniorSupDays ||
+        0,
+      assignedSeniorSupDates:
+        approvedClaim.assignedSeniorSupDates ||
+        claimToApprove.assignedSeniorSupDates ||
+        "",
+      assignedJuniorSupDates:
+        approvedClaim.assignedJuniorSupDates ||
+        claimToApprove.assignedJuniorSupDates ||
+        "",
+      seniorSupRate:
+        approvedClaim.seniorSupRate || claimToApprove.seniorSupRate || 250,
+      juniorSupRate:
+        approvedClaim.juniorSupRate || claimToApprove.juniorSupRate || 150,
+      paperCount:
+        approvedClaim.paperCount || claimToApprove.paperCount || 0,
+      paperRate:
+        approvedClaim.paperRate || claimToApprove.paperRate || 16,
+      paperSubject:
+        approvedClaim.paperSubject || claimToApprove.paperSubject || "",
+      paperSemester:
+        approvedClaim.paperSemester || claimToApprove.paperSemester || "Sem-3",
+      twCount: approvedClaim.twCount || claimToApprove.twCount || 0,
+      twRate: approvedClaim.twRate || claimToApprove.twRate || 6,
+      practicalCount:
+        approvedClaim.practicalCount ?? claimToApprove.practicalCount ?? 0,
+      practicalRate:
+        approvedClaim.practicalRate || claimToApprove.practicalRate || 10,
+      oralCount: approvedClaim.oralCount || claimToApprove.oralCount || 0,
+      oralRate: approvedClaim.oralRate || claimToApprove.oralRate || 10,
+      projectOralCount:
+        approvedClaim.projectOralCount || claimToApprove.projectOralCount || 0,
+      projectOralRate:
+        approvedClaim.projectOralRate || claimToApprove.projectOralRate || 25,
+      meCount: approvedClaim.meCount || claimToApprove.meCount || 0,
+      meRate: approvedClaim.meRate || claimToApprove.meRate || 100,
+      ttCount: approvedClaim.ttCount || claimToApprove.ttCount || 0,
+      ttRate: approvedClaim.ttRate || claimToApprove.ttRate || 4,
+      owpCount: approvedClaim.owpCount || claimToApprove.owpCount || 0,
+      owpRate: approvedClaim.owpRate || claimToApprove.owpRate || 10,
+      travelDays: approvedClaim.travelDays || claimToApprove.travelDays || 0,
+      travelRate: approvedClaim.travelRate || claimToApprove.travelRate || 200,
+      travelDates:
+        approvedClaim.travelDates || claimToApprove.travelDates || "",
+      capDays: approvedClaim.capDays || claimToApprove.capDays || 0,
+      capRate: approvedClaim.capRate || claimToApprove.capRate || 175,
+      otherAmount:
+        approvedClaim.otherAmount || claimToApprove.otherAmount || 0,
+      otherDescription:
+        approvedClaim.otherDescription ||
+        claimToApprove.otherDescription ||
+        "",
+      bankAccNo: approvedClaim.bankAccNo || claimToApprove.bankAccNo || "",
+      bankName: approvedClaim.bankName || claimToApprove.bankName || "",
+      ifscCode: approvedClaim.ifscCode || claimToApprove.ifscCode || "",
+      grandTotal:
+        approvedClaim.grandTotal && approvedClaim.grandTotal > 0
+          ? approvedClaim.grandTotal
+          : claimToApprove.grandTotal,
+      amountInWords:
+        approvedClaim.amountInWords && approvedClaim.amountInWords.trim()
+          ? approvedClaim.amountInWords
+          : claimToApprove.amountInWords,
+      status: "APPROVED",
+      collegeId: currentCollegeId,
+      savedBillNo:
+        approvedClaim.savedBillNo ||
+        bill?.billNo ||
+        claimToApprove.savedBillNo,
+    };
+
+    BillingService.saveStaffClaim(mergedClaim, currentCollegeId);
+
+    const officialApprovedBillNo =
+      approvedClaim.savedBillNo || mergedClaim.savedBillNo || bill?.billNo;
 
     setBillingRows((prev) =>
       prev.map((r) =>
-        r.staffId === approvedClaim.staffId ||
-          r.id === approvedClaim.staffId ||
-          (r.claimId && r.claimId === approvedClaim.id) ||
-          r.id === approvedClaim.id
+        r.staffId === mergedClaim.staffId ||
+          r.id === mergedClaim.staffId ||
+          (r.claimId && r.claimId === mergedClaim.id) ||
+          r.id === mergedClaim.id
           ? {
             ...r,
-            claimId: approvedClaim.id,
-            claimToken: approvedClaim.token,
+            claimId: mergedClaim.id,
+            claimToken: mergedClaim.token,
             claimStatus: "APPROVED",
-            claimApprovedAt: approvedClaim.approvedAt,
-            savedBillNo: bill.billNo,
+            claimApprovedAt: mergedClaim.approvedAt,
+            savedBillNo: officialApprovedBillNo,
             savedBillId: bill.id,
             savedDate: bill.date,
-            seniorSupDays: approvedClaim.attendedSeniorSupDays,
-            juniorSupDays: approvedClaim.attendedJuniorSupDays,
-            paperCount: approvedClaim.paperCount,
-            paperSubject: approvedClaim.paperSubject,
-            paperSemester: approvedClaim.paperSemester || r.paperSemester,
-            owpCount: approvedClaim.owpCount,
-            owpRate: approvedClaim.owpRate,
-            practicalCount: approvedClaim.practicalCount,
-            practicalRate: approvedClaim.practicalRate,
-            oralCount: approvedClaim.oralCount,
-            oralRate: approvedClaim.oralRate,
-            projectOralCount: approvedClaim.projectOralCount,
-            projectOralRate: approvedClaim.projectOralRate,
-            meCount: approvedClaim.meCount,
-            meRate: approvedClaim.meRate,
-            twCount: approvedClaim.twCount,
-            twRate: approvedClaim.twRate,
-            ttCount: approvedClaim.ttCount,
-            ttRate: approvedClaim.ttRate,
-            travelDays: approvedClaim.travelDays ?? r.travelDays,
-            travelRate: approvedClaim.travelRate ?? r.travelRate,
-            travelDates: approvedClaim.travelDates ?? r.travelDates,
-            capDays: approvedClaim.capDays ?? r.capDays,
-            capRate: approvedClaim.capRate ?? r.capRate,
-            paperItems: approvedClaim.paperItems,
-            otherAmount: approvedClaim.otherAmount ?? r.otherAmount,
-            otherDescription: approvedClaim.otherDescription ?? r.otherDescription,
-            bankAccNo: approvedClaim.bankAccNo,
-            bankName: approvedClaim.bankName,
-            ifscCode: approvedClaim.ifscCode,
-            adminRemarks: approvedClaim.adminRemarks,
+            seniorSupDays:
+              mergedClaim.attendedSeniorSupDays ||
+              mergedClaim.assignedSeniorSupDays ||
+              r.seniorSupDays,
+            juniorSupDays:
+              mergedClaim.attendedJuniorSupDays ||
+              mergedClaim.assignedJuniorSupDays ||
+              r.juniorSupDays,
+            paperCount: mergedClaim.paperCount,
+            paperSubject: mergedClaim.paperSubject,
+            paperSemester: mergedClaim.paperSemester || r.paperSemester,
+            owpCount: mergedClaim.owpCount,
+            owpRate: mergedClaim.owpRate,
+            practicalCount: mergedClaim.practicalCount,
+            practicalRate: mergedClaim.practicalRate,
+            oralCount: mergedClaim.oralCount,
+            oralRate: mergedClaim.oralRate,
+            projectOralCount: mergedClaim.projectOralCount,
+            projectOralRate: mergedClaim.projectOralRate,
+            meCount: mergedClaim.meCount,
+            meRate: mergedClaim.meRate,
+            twCount: mergedClaim.twCount,
+            twRate: mergedClaim.twRate,
+            ttCount: mergedClaim.ttCount,
+            ttRate: mergedClaim.ttRate,
+            travelDays: mergedClaim.travelDays ?? r.travelDays,
+            travelRate: mergedClaim.travelRate ?? r.travelRate,
+            travelDates: mergedClaim.travelDates ?? r.travelDates,
+            capDays: mergedClaim.capDays ?? r.capDays,
+            capRate: mergedClaim.capRate ?? r.capRate,
+            paperItems: mergedClaim.paperItems,
+            otherAmount: mergedClaim.otherAmount ?? r.otherAmount,
+            otherDescription:
+              mergedClaim.otherDescription ?? r.otherDescription,
+            bankAccNo: mergedClaim.bankAccNo,
+            bankName: mergedClaim.bankName,
+            ifscCode: mergedClaim.ifscCode,
+            adminRemarks: mergedClaim.adminRemarks,
+            total: mergedClaim.grandTotal || (bill as any)?.total || (bill as any)?.grandTotal,
+            priceSetId: mergedClaim.priceSetId || r.priceSetId,
+            priceSetName: mergedClaim.priceSetName || r.priceSetName,
             isModified: false,
           }
           : r
@@ -2575,24 +2944,96 @@ export default function Billing() {
     );
 
     setActiveReviewClaim(null);
-    setActivePdfClaim(approvedClaim);
+    setActivePdfClaim(mergedClaim);
 
     Swal.fire({
       icon: "success",
       title: "Claim Approved & Bill Generated",
-      text: `Official Bill ${bill.billNo} generated for ${approvedClaim.staffName}! Confirmation email sent.`,
+      text: `Official Bill ${bill.billNo} generated for ${approvedClaim.staffName}! Email with 6-day secure download link dispatched.`,
       showConfirmButton: false,
-      timer: 2200,
+      timer: 2500,
     });
   };
 
-  // ⚡ 1-Click Approve Directly from Table Row
+  // 1-Click Approve Directly from Table Row
   const handleDirectApproveRow = async (row: UnifiedBillingRow) => {
     const claim = getClaimFromRow(row);
     await handleApproveClaim(claim);
   };
 
-  // ⚡ 1-Click Batch Approve Selected Submitted Claims
+  // Email approved bill report link to staff member (with 6-day expiry notice & renewable on demand)
+  const handleSendApprovedBillEmail = async (row: UnifiedBillingRow) => {
+    let email = row.email?.trim();
+    if (!email) {
+      const { value: enteredEmail } = await Swal.fire({
+        title: `Enter Email for ${row.name}`,
+        input: "email",
+        inputLabel: "Faculty Member Email Address",
+        inputPlaceholder: "name@college.edu",
+        showCancelButton: true,
+        confirmButtonText: "Continue",
+        confirmButtonColor: "#10b981",
+      });
+      if (!enteredEmail) return;
+      email = enteredEmail.trim();
+      updateRow(row.id, "email", email);
+    }
+
+    const confirm = await Swal.fire({
+      title: `Email Approved Bill to ${row.name}?`,
+      html: `<div style="text-align: left; font-size: 13px;">
+        <p>Send an official approved remuneration bill notification and download link to:</p>
+        <p style="margin-top: 6px; color: #166534; font-weight: 700;">Recipient: ${email}</p>
+        <div style="margin-top: 10px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; color: #92400e; font-size: 12px; line-height: 1.45;">
+          ⏱ <b>Link Expiry & Renewal Notice:</b> For security, the email link is valid for <b>6 days</b> from dispatch. Re-sending this email automatically renews the download link with a fresh 6-day validity window. The faculty member will authenticate with a 6-digit OTP before previewing and downloading their official bill PDF.
+        </div>
+      </div>`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#10b981",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Send Approved Bill Email",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    const res = await BillingService.sendApprovedBillEmail(
+      row.claimToken || row.claimId || row.id,
+      email,
+      getClaimPortalAppUrl(),
+      row.name
+    );
+
+    if (res.Success) {
+      const renewedAt = new Date().toISOString();
+      updateRow(row.id, "claimApprovedAt", renewedAt);
+      const cachedClaims = BillingService.getStaffClaims(undefined, currentCollegeId);
+      const targetClaim = cachedClaims.find(
+        (c) => c.token === row.claimToken || c.id === row.claimId || c.staffId === row.staffId
+      );
+      if (targetClaim) {
+        targetClaim.approvedAt = renewedAt;
+        BillingService.saveStaffClaim(targetClaim, currentCollegeId);
+      }
+
+      Swal.fire({
+        icon: "success",
+        title: "Approved Bill Emailed & Renewed!",
+        text: `Official approved bill download link sent to ${row.name} (${email}). Link validity has been extended for 6 days.`,
+        timer: 2800,
+        showConfirmButton: false,
+      });
+    } else {
+      Swal.fire({
+        icon: "error",
+        title: "Email Dispatch Failed",
+        text: res.Message || "Could not dispatch approved bill email. Please verify SMTP settings.",
+      });
+    }
+  };
+
+  // 1-Click Batch Approve Selected Submitted Claims
   const handleBatchApproveSelected = async () => {
     const toApprove = selectedRows.filter((r) => r.claimStatus === "SUBMITTED");
     if (toApprove.length === 0) return;
@@ -2601,11 +3042,13 @@ export default function Billing() {
     for (const row of toApprove) {
       try {
         const claim = getClaimFromRow(row);
-        BillingService.saveStaffClaim(claim);
+        const claimWithCollege = { ...claim, collegeId: currentCollegeId };
+        BillingService.saveStaffClaim(claimWithCollege, currentCollegeId);
         const { claim: approvedClaim, bill } = await BillingService.approveClaimInApi(
           claim.id,
           user?.name || "Admin",
-          getClaimPortalAppUrl()
+          getClaimPortalAppUrl(),
+          currentCollegeId
         );
         successCount++;
         setBillingRows((prev) =>
@@ -2617,7 +3060,7 @@ export default function Billing() {
                 claimToken: approvedClaim.token,
                 claimStatus: "APPROVED",
                 claimApprovedAt: approvedClaim.approvedAt,
-                savedBillNo: bill.billNo,
+                savedBillNo: approvedClaim.savedBillNo || bill.billNo,
                 savedBillId: bill.id,
                 savedDate: bill.date,
                 isModified: false,
@@ -2633,14 +3076,32 @@ export default function Billing() {
     Swal.fire({
       icon: "success",
       title: "Batch Approval Complete",
-      text: `Successfully approved ${successCount} remuneration claim${successCount === 1 ? "" : "s"} and dispatched emails!`,
+      text: `Successfully approved ${successCount} remuneration claim${successCount === 1 ? "" : "s"} and dispatched official bill download links (valid for 6 days)!`,
       showConfirmButton: false,
-      timer: 2200,
+      timer: 2500,
     });
   };
 
-  // ⚡ 1-Click Direct Send/Resend Claim Link from Table Row
+  // 1-Click Direct Send/Resend Claim Link from Table Row
   const handleDirectSendLink = async (row: UnifiedBillingRow) => {
+    if (!row.isAssignedInCurrentChart) {
+      Swal.fire({
+        icon: "warning",
+        title: "Staff Not Assigned",
+        text: `${row.name} is not assigned to this ${selectedChartId ? "supervision letter session" : "exam"}. Remuneration claim links can only be dispatched to assigned staff members.`,
+      });
+      return;
+    }
+
+    if (row.claimStatus === "APPROVED") {
+      Swal.fire({
+        icon: "info",
+        title: "Claim Already Approved",
+        text: `${row.name}'s claim is already Approved and finalized. You can view or print their bill directly.`,
+      });
+      return;
+    }
+
     if (!row.email) {
       handleOpenSendEmailModal(row);
       return;
@@ -2672,21 +3133,24 @@ export default function Billing() {
     const claim = getClaimFromRow(row);
     const updatedClaim: StaffClaimResponse = {
       ...claim,
+      collegeId: currentCollegeId,
       token,
       status: "LINK_SENT",
       sentAt: new Date().toISOString(),
     };
-    BillingService.saveStaffClaim(updatedClaim);
+    BillingService.saveStaffClaim(updatedClaim, currentCollegeId);
     try {
-      await BillingService.saveClaimsToApi([updatedClaim]);
+      await BillingService.saveClaimsToApi([updatedClaim], currentCollegeId);
     } catch (e) {
       console.warn("Could not pre-save claim to API:", e);
     }
 
     try {
       setSendingEmailToken(token);
+      const activeTargetId = selectedChartId || selectedExamId || null;
+      const isClaimFromSameSession = claim.dutyChartId && activeTargetId && claim.dutyChartId.toLowerCase() === activeTargetId.toLowerCase();
       const res = await BillingService.sendClaimEmail(
-        updatedClaim.id || null,
+        isClaimFromSameSession ? (updatedClaim.id || null) : null,
         token,
         getClaimPortalAppUrl(),
         row.email,
@@ -2694,7 +3158,7 @@ export default function Billing() {
         row.roleType || null,
         currentChartSummary?.name || examTitle,
         row.id,
-        selectedChartId || null
+        activeTargetId
       );
       if (res.Success) {
         setBillingRows((prev) =>
@@ -2735,7 +3199,7 @@ export default function Billing() {
     }
   };
 
-  // ⛔ Stop Emailed Claim Link from Table Row
+  // Stop Emailed Claim Link from Table Row
   const handleStopLink = async (row: UnifiedBillingRow) => {
     if (!row.claimToken && !row.claimId) return;
 
@@ -2781,7 +3245,7 @@ export default function Billing() {
     }
   };
 
-  // ⛔ Stop Selected Claim Links (Batch)
+  // Stop Selected Claim Links (Batch)
   const handleBatchStopLinks = async () => {
     const stoppableRows = selectedRows.filter(
       (r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)
@@ -2827,6 +3291,8 @@ export default function Billing() {
 
   // Open PDF Modal
   const handleOpenPdfModal = (rowOrClaim: UnifiedBillingRow | StaffClaimResponse) => {
+    setActiveReviewClaim(null);
+    setShowRatesModal(false);
     if ("token" in rowOrClaim) {
       if (rowOrClaim.roleType === "moderator" || rowOrClaim.roleType === "external") {
         const row = billingRows.find(
@@ -2977,6 +3443,41 @@ export default function Billing() {
               <span className="italic text-amber-600 dark:text-amber-400">No email set</span>
             )}
           </div>
+
+          {/* Rate Set indicator & individual selector */}
+          <div className="mt-1 flex items-center gap-1.5">
+            <span className="text-[10px] text-gray-400 font-medium">Rate Set:</span>
+            {(() => {
+              const currentSet = resolvePriceSetForRow(row, priceSets, activePriceSet);
+              if (row.claimStatus === "APPROVED") {
+                return (
+                  <span
+                    className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    title="Bill is approved & sanctioned. Rate set is permanently locked."
+                  >
+                    {currentSet.name?.trim().toLowerCase() === "remuneration rates" ? "Standard University Rates" : currentSet.name}
+                  </span>
+                );
+              }
+              return (
+                <select
+                  value={currentSet.id}
+                  onChange={(e) => handleAssignPriceSetToRow(row.id, e.target.value)}
+                  className="h-5.5 rounded border border-gray-200 bg-white px-1.5 text-[10px] font-medium text-gray-700 shadow-2xs hover:border-brand-400 focus:border-brand-500 focus:ring-1 focus:ring-brand-500/20 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 cursor-pointer"
+                  title="Change rate set for this specific faculty member"
+                >
+                  {priceSets.map((ps) => {
+                    const label = ps.name?.trim().toLowerCase() === "remuneration rates" ? "Standard University Rates" : ps.name;
+                    return (
+                      <option key={ps.id} value={ps.id}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              );
+            })()}
+          </div>
         </div>
       ),
     },
@@ -2984,10 +3485,10 @@ export default function Billing() {
       key: "seniorSupDays",
       label: "Sr Sup / TA",
       sortable: true,
-      className: "w-[100px] text-center px-2 py-2",
+      className: "w-[125px] text-center px-2 py-2",
       render: (row: UnifiedBillingRow) => (
         row.roleType === "external" || row.isExternal ? (
-          <div className="flex flex-col items-center">
+          <div className="flex flex-col items-center gap-1">
             <input
               type="number"
               min="0"
@@ -2999,9 +3500,9 @@ export default function Billing() {
               }
               placeholder="0"
               title={`No. of days travelled for moderation (TA @ ₹${row.travelRate || billingRates.travelAllowanceRate}/day)`}
-              className="w-16 rounded border border-sky-300 bg-sky-50/60 px-2 py-1 text-center text-xs font-bold text-sky-900 outline-none focus:border-sky-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 dark:disabled:bg-gray-800"
+              className="h-10 w-22 rounded-lg border border-sky-300 bg-sky-50/70 px-2.5 text-center text-sm font-bold text-sky-900 shadow-xs transition-all duration-150 hover:border-sky-400 focus:border-sky-500 focus:bg-white focus:ring-2 focus:ring-sky-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-60 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
             />
-            <span className="mt-0.5 text-[9px] font-semibold text-sky-600 dark:text-sky-400">
+            <span className="rounded bg-sky-100/70 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
               TA Days
             </span>
           </div>
@@ -3019,7 +3520,7 @@ export default function Billing() {
             }
             placeholder="0"
             title="Senior Supervision Days"
-            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+            className="h-10 w-22 rounded-lg border border-gray-300 bg-white px-2.5 text-center text-sm font-bold text-gray-900 shadow-xs transition-all duration-150 hover:border-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:hover:border-gray-600 dark:focus:border-indigo-400 dark:disabled:bg-gray-900"
           />
         )
       ),
@@ -3028,10 +3529,10 @@ export default function Billing() {
       key: "juniorSupDays",
       label: "Jr Sup / CAP",
       sortable: true,
-      className: "w-[100px] text-center px-2 py-2",
+      className: "w-[125px] text-center px-2 py-2",
       render: (row: UnifiedBillingRow) => (
         row.roleType === "moderator" || row.roleType === "external" ? (
-          <div className="flex flex-col items-center">
+          <div className="flex flex-col items-center gap-1">
             <input
               type="number"
               min="0"
@@ -3043,9 +3544,9 @@ export default function Billing() {
               }
               placeholder="0"
               title={`No. of days attended CAP (@ ₹${row.capRate || billingRates.capAllowanceRate}/day)`}
-              className="w-16 rounded border border-purple-300 bg-purple-50/60 px-2 py-1 text-center text-xs font-bold text-purple-900 outline-none focus:border-purple-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-purple-800 dark:bg-purple-950/40 dark:text-purple-300 dark:disabled:bg-gray-800"
+              className="h-10 w-22 rounded-lg border border-purple-300 bg-purple-50/70 px-2.5 text-center text-sm font-bold text-purple-900 shadow-xs transition-all duration-150 hover:border-purple-400 focus:border-purple-500 focus:bg-white focus:ring-2 focus:ring-purple-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-60 dark:border-purple-800 dark:bg-purple-950/40 dark:text-purple-200"
             />
-            <span className="mt-0.5 text-[9px] font-semibold text-purple-600 dark:text-purple-400">
+            <span className="rounded bg-purple-100/70 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
               CAP Days
             </span>
           </div>
@@ -3061,7 +3562,7 @@ export default function Billing() {
             }
             placeholder="0"
             title="Junior Supervision Sessions"
-            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+            className="h-10 w-22 rounded-lg border border-gray-300 bg-white px-2.5 text-center text-sm font-bold text-gray-900 shadow-xs transition-all duration-150 hover:border-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:hover:border-gray-600 dark:focus:border-indigo-400 dark:disabled:bg-gray-900"
           />
         )
       ),
@@ -3070,9 +3571,9 @@ export default function Billing() {
       key: "paperCount",
       label: "Theory / Mod",
       sortable: true,
-      className: "w-[100px] text-center px-2 py-2",
+      className: "w-[125px] text-center px-2 py-2",
       render: (row: UnifiedBillingRow) => (
-        <div className="flex flex-col items-center">
+        <div className="flex items-center justify-center">
           <input
             type="number"
             min="0"
@@ -3088,11 +3589,8 @@ export default function Billing() {
                 ? `Moderated Papers (@ ₹${row.paperRate || billingRates.moderationRate}/paper)`
                 : `Theory Assessment Papers (@ ₹${row.paperRate || billingRates.theoryAssessmentRate}/paper)`
             }
-            className="w-16 rounded border border-gray-200 bg-gray-50 px-2 py-1 text-center text-xs font-semibold text-gray-900 outline-none focus:border-indigo-500 focus:bg-white disabled:opacity-60 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:disabled:bg-gray-800"
+            className="h-10 w-22 rounded-lg border border-gray-300 bg-white px-2.5 text-center text-sm font-bold text-gray-900 shadow-xs transition-all duration-150 hover:border-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:hover:border-gray-600 dark:focus:border-indigo-400 dark:disabled:bg-gray-900"
           />
-          <span className="mt-0.5 text-[9px] font-medium text-gray-500 dark:text-gray-400">
-            {row.roleType === "moderator" || row.roleType === "external" ? "Papers" : "Books"}
-          </span>
         </div>
       ),
     },
@@ -3304,6 +3802,15 @@ export default function Billing() {
               </button>
               <button
                 type="button"
+                onClick={() => handleSendApprovedBillEmail(row)}
+                className="flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 transition cursor-pointer"
+                title={`Email approved bill download report link to ${row.name} (Valid for 6 days; renews expiry on send)`}
+              >
+                <Mail className="h-3.5 w-3.5" />
+                <span>Email Bill</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handlePrintSingleRow(row)}
                 title="Print Single-Page A4 Bill"
                 className="rounded p-1 text-gray-500 hover:bg-gray-100 hover:text-emerald-600 dark:hover:bg-gray-800 cursor-pointer"
@@ -3361,9 +3868,12 @@ export default function Billing() {
     },
   ], [
     billingRates,
+    priceSets,
+    activePriceSet,
     calculateRowTotal,
     toggleSelectRow,
     updateRow,
+    handleAssignPriceSetToRow,
     handleDirectApproveRow,
     handleOpenReviewModal,
     handleDirectSendLink,
@@ -3394,7 +3904,7 @@ export default function Billing() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
+            <div className="flex h-11 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-xs text-gray-700 shadow-theme-xs dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
               <span className="font-medium text-gray-500 dark:text-gray-400">Bill Date:</span>
               <input
                 type="date"
@@ -3404,78 +3914,79 @@ export default function Billing() {
               />
             </div>
 
-            <button
+            <Button
+              size="sm"
+              variant="primary"
+              className="h-11"
               onClick={() => runSupervisionSync(selectedChartId, selectedExamId, true)}
               disabled={isSyncing || (!selectedChartId && !selectedExamId)}
-              className="inline-flex items-center gap-2 rounded-lg bg-brand-500 px-3.5 py-2 text-xs font-medium text-white shadow-theme-xs hover:bg-brand-600 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              startIcon={<RefreshCw className={`size-4 ${isSyncing ? "animate-spin" : ""}`} />}
               title={!selectedChartId && !selectedExamId ? "Please select a Supervision Session or Exam first" : "Refresh data from Supervision Letters"}
             >
-              <RefreshCw className={`size-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-              <span>{isSyncing ? "Syncing..." : "Sync from Supervision"}</span>
-            </button>
+              {isSyncing ? "Syncing..." : selectedChartId ? "Sync from Supervision" : selectedExamId ? "Sync from Exam Letters" : "Sync Duties"}
+            </Button>
           </div>
         </div>
 
         {/* ============================================================== */}
         {/* SESSION CONFIGURATION & STATUS CARD                           */}
         {/* ============================================================== */}
-        <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs dark:border-gray-800 dark:bg-white/[0.03]">
+        <ComponentCard
+          title="Session Configuration & Remuneration Setup"
+          desc="Select either a Supervision Letter Session OR an Associated Exam to view assigned duties and process separate remuneration bills."
+        >
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-center">
             {/* Session Selector */}
             <div className="lg:col-span-5">
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Supervision Letter Session
-              </label>
-              <select
+              <Select
+                label="Supervision Letter Session"
+                placeholder="Select Supervision Letter Session"
+                options={dutyChartOptions}
                 value={selectedChartId}
-                onChange={(e) => setSelectedChartId(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-800 outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-              >
-                <option value="">-- Select Supervision Letter Session --</option>
-                {dutyCharts.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name} {ch.half ? `(${ch.half})` : ""} — {ch.dutyCount} Duties
-                  </option>
-                ))}
-              </select>
+                onChange={(value) => {
+                  setSelectedChartId(value);
+                  if (value) {
+                    // Selecting a Supervision session unselects Associated Exam
+                    // ensuring supervision and exam billing are completely separate bills
+                    setSelectedExamId("");
+                    setExamTitle("");
+                  }
+                }}
+              />
             </div>
 
             {/* Exam Selector */}
             <div className="lg:col-span-4">
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Associated Exam
-              </label>
-              <select
+              <Select
+                label="Associated Exam"
+                placeholder="Select Associated Exam"
+                options={examOptions}
                 value={selectedExamId}
-                onChange={(e) => {
-                  setSelectedExamId(e.target.value);
-                  const ex = exams.find((x) => x.examId === e.target.value);
+                onChange={(value) => {
+                  setSelectedExamId(value);
+                  const ex = exams.find((x) => x.examId === value);
                   if (ex) setExamTitle(ex.title);
                   else setExamTitle("");
+                  if (value) {
+                    // Selecting an Associated Exam unselects Supervision session
+                    // ensuring supervision and exam billing are completely separate bills
+                    setSelectedChartId("");
+                    setCurrentChartDetail(null);
+                  }
                 }}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-800 outline-none focus:border-brand-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
-              >
-                <option value="">-- Select Associated Exam --</option>
-                {exams.map((ex) => (
-                  <option key={ex.examId} value={ex.examId}>
-                    {ex.title}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             {/* Price Set Settings Shortcut */}
-            <div className="lg:col-span-3 lg:text-right">
-              <label className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
-                Price Sets & Rates
-              </label>
-              <button
-                type="button"
+            <div className="lg:col-span-3 flex lg:justify-end">
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => setShowRatesModal(true)}
-                className="inline-flex w-full lg:w-auto items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-white/[0.05] cursor-pointer"
+                className="w-full lg:w-auto h-11"
+                startIcon={<Settings className="size-4 text-gray-500" />}
                 title="Configure multiple price sets, section rates, and faculty pricing visibility"
               >
-                <Settings className="size-3.5 text-gray-500" />
                 <span className="truncate max-w-[150px] font-semibold">{activePriceSet.name}</span>
                 <span
                   className={`ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${activePriceSet.showPricingToStaff
@@ -3485,53 +3996,12 @@ export default function Billing() {
                 >
                   {activePriceSet.showPricingToStaff ? "Visible" : "Hidden"}
                 </span>
-              </button>
+              </Button>
             </div>
           </div>
 
-          {/* Session Details & Stats Strip */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-gray-800">
-            {/* Timings */}
-            {currentChartSummary ? (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-                <span className="font-medium text-gray-700 dark:text-gray-300">Period:</span>
-                <span>{currentChartSummary.fromDate} to {currentChartSummary.toDate}</span>
-                <span className="text-gray-300 dark:text-gray-700">•</span>
-                <span>Morning: {currentChartDetail?.days?.find((d) => d.morning)?.morning || "10:30 AM - 01:30 PM"}</span>
-                <span className="text-gray-300 dark:text-gray-700">•</span>
-                <span>Afternoon: {currentChartDetail?.days?.find((d) => d.afternoon)?.afternoon || "02:30 PM - 05:30 PM"}</span>
-              </div>
-            ) : (
-              <div className="text-xs text-gray-500">Select a supervision session to review assigned duties.</div>
-            )}
 
-            {/* Stats Badges */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                <Users className="size-3 text-gray-500" />
-                <span>{assignedCount} Assigned</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                <AlertCircle className="size-3 text-amber-600" />
-                <span>{submittedCount} Received</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
-                <CheckCircle2 className="size-3 text-emerald-600" />
-                <span>{approvedCount} Approved</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 dark:bg-blue-950/30 dark:text-blue-300">
-                <Mail className="size-3 text-blue-600" />
-                <span>{pendingMailCount} Pending Mail</span>
-              </span>
-              {stoppedCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                  <Ban className="size-3 text-red-500" />
-                  <span>{stoppedCount} Stopped</span>
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+        </ComponentCard>
 
         {Boolean(selectedChartId || selectedExamId) && (
           <>
@@ -3544,27 +4014,27 @@ export default function Billing() {
                 {[
                   {
                     id: "assigned",
-                    label: `👥 Assigned in Session (${assignedCount})`,
+                    label: `Assigned in Session (${assignedCount})`,
                     highlight: true,
                   },
                   {
                     id: "submitted",
-                    label: `📬 Responses Received (${submittedCount})`,
+                    label: `Responses Received (${submittedCount})`,
                     highlight: submittedCount > 0,
                   },
                   {
                     id: "approved",
-                    label: `✅ Approved Claims (${approvedCount})`,
+                    label: `Approved Claims (${approvedCount})`,
                   },
                   {
                     id: "pending_mail",
-                    label: `⏳ Pending Claim Mail (${pendingMailCount})`,
+                    label: `Pending Claim Mail (${pendingMailCount})`,
                   },
                   ...(stoppedCount > 0
                     ? [
                       {
                         id: "stopped",
-                        label: `⛔ Stopped Links (${stoppedCount})`,
+                        label: `Stopped Links (${stoppedCount})`,
                         highlight: false,
                       },
                     ]
@@ -3625,111 +4095,119 @@ export default function Billing() {
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center gap-2">
 
-                {/* ⚡ 1-Click Approve Selected Claims */}
+                {/* 1-Click Approve Selected Claims */}
                 {selectedRows.some((r) => r.claimStatus === "SUBMITTED") && (
-                  <button
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="h-10 bg-emerald-600 hover:bg-emerald-700 !px-3.5 !text-xs font-bold"
                     onClick={handleBatchApproveSelected}
-                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-theme-xs transition-all hover:bg-emerald-700 cursor-pointer"
+                    startIcon={<CheckCircle2 className="size-4" />}
                     title="1-Click Approve all selected submitted claims and dispatch official emails"
                   >
-                    <CheckCircle2 className="size-3.5" />
-                    <span>
-                      Approve Selected ({selectedRows.filter((r) => r.claimStatus === "SUBMITTED").length})
-                    </span>
-                  </button>
+                    Approve Selected ({selectedRows.filter((r) => r.claimStatus === "SUBMITTED").length})
+                  </Button>
                 )}
 
-                {/* ⛔ Stop Selected Claim Links */}
+                {/* Stop Selected Claim Links */}
                 {selectedRows.some((r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)) && (
-                  <button
-                    type="button"
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    className="h-10 !px-3.5 !text-xs font-semibold"
                     onClick={handleBatchStopLinks}
-                    className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-semibold text-red-700 shadow-xs transition-all hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300 cursor-pointer"
+                    startIcon={<Ban className="size-4 text-error-600" />}
                     title="Stop active claim links for selected faculty members"
                   >
-                    <Ban className="size-3.5 text-red-600" />
-                    <span>
-                      Stop Links ({selectedRows.filter((r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)).length})
-                    </span>
-                  </button>
+                    Stop Links ({selectedRows.filter((r) => (r.claimStatus === "LINK_SENT" || r.claimStatus === "SUBMITTED") && (r.claimToken || r.claimId)).length})
+                  </Button>
                 )}
 
-                {/* ✉️ Send Mail to Staff to Fill Data */}
-                <button
-                  type="button"
+                {/* Send Mail to Staff to Fill Data */}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-10 !px-3.5 !text-xs font-medium"
                   onClick={() => handleOpenSendEmailModal()}
-                  className="flex items-center gap-1.5 rounded-lg bg-brand-500 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-brand-600 cursor-pointer"
+                  startIcon={<Mail className="size-4" />}
                   title={
                     selectedRows.length > 0
                       ? `Send claim link to ${selectedRows.length} selected staff`
                       : `Send claim link to all ${filteredRows.length} staff in current table view (*)`
                   }
                 >
-                  <Mail className="size-3.5" />
-                  <span>
-                    Send Claim Mail{" "}
-                    {selectedRows.length > 0
-                      ? `(${selectedRows.length} Selected)`
-                      : `(All * - ${filteredRows.length})`}
-                  </span>
-                </button>
+                  Send Claim Mail{" "}
+                  {selectedRows.length > 0
+                    ? `(${selectedRows.length} Selected)`
+                    : `(All * - ${filteredRows.length})`}
+                </Button>
 
-                {/* 📊 Download Responses Excel */}
-                <button
-                  type="button"
+                {/* Download Responses Excel */}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-10 !px-3.5 !text-xs font-medium"
                   onClick={handleExportStaffResponsesExcel}
-                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 cursor-pointer transition hover:border-emerald-500"
+                  startIcon={<FileSpreadsheet className="size-4 text-emerald-600" />}
                   title={
                     selectedRows.length > 0
                       ? `Download Excel register for ${selectedRows.length} selected staff member(s)`
                       : `Download Excel register for ${filteredRows.length} records in current DataTable view`
                   }
                 >
-                  <FileSpreadsheet className="size-3.5 text-emerald-600" />
-                  <span>
-                    Download Excel{" "}
-                    {selectedRows.length > 0
-                      ? `(${selectedRows.length} Selected)`
-                      : `(${filteredRows.length})`}
-                  </span>
-                </button>
+                  Download Excel{" "}
+                  {selectedRows.length > 0
+                    ? `(${selectedRows.length} Selected)`
+                    : `(${filteredRows.length})`}
+                </Button>
 
-                {/* 💾 Batch Save Button */}
-                <button
+                {/* Batch Save Button */}
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="h-10 bg-emerald-600 hover:bg-emerald-700 !px-3.5 !text-xs font-medium disabled:opacity-40"
                   onClick={handleBatchSave}
-                  disabled={selectedRows.length === 0}
-                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-theme-xs transition-all hover:bg-emerald-700 disabled:opacity-40"
+                  disabled={selectedRows.length === 0 && modifiedCount === 0}
+                  startIcon={<Save className="size-4" />}
                 >
-                  <Save className="size-3.5" />
-                  <span>Save ({selectedRows.length})</span>
-                </button>
+                  {selectedRows.length > 0
+                    ? `Save (${selectedRows.length})`
+                    : modifiedCount > 0
+                    ? `Save Changes (${modifiedCount})`
+                    : "Save"}
+                </Button>
 
-                {/* 🖨️ Batch Print Button */}
-                <button
+                {/* Batch Print Button */}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-10 !px-3.5 !text-xs font-medium disabled:opacity-40"
                   onClick={handleBatchPrint}
                   disabled={selectedRows.length === 0}
-                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 disabled:opacity-40"
+                  startIcon={<Printer className="size-4 text-gray-500" />}
                 >
-                  <Printer className="size-3.5 text-gray-500" />
-                  <span>Print ({selectedRows.length})</span>
-                </button>
+                  Print ({selectedRows.length})
+                </Button>
 
-                {/* 🏷️ Bulk Price Set Dropdown */}
-                <div className="relative">
+                {/* Bulk Price Set Dropdown */}
+                <div ref={priceSetDropdownRef} className="relative">
                   <button
+                    type="button"
                     onClick={() => setShowPriceSetDropdown(!showPriceSetDropdown)}
-                    className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 text-xs font-medium text-gray-700 shadow-theme-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
                     title="Apply a Price Set in bulk to selected faculty"
                   >
-                    <Layers className="size-3.5 text-gray-500" />
-                    <span>Price Set: {activePriceSet.name.split(" ")[0]}</span>
-                    <ChevronDown className="size-3" />
+                    <Layers className="size-4 text-gray-500" />
+                    <span className="max-w-[170px] truncate" title={activePriceSet.name}>
+                      Price Set: {activePriceSet.name}
+                    </span>
+                    <ChevronDown className="size-3.5" />
                   </button>
 
                   {showPriceSetDropdown && (
-                    <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800">
+                    <div className="absolute right-0 top-full z-30 mt-1 w-80 rounded-xl border border-gray-200 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-800">
                       <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                        Apply Price Set ({selectedRows.length > 0 ? `${selectedRows.length} Selected` : "All Faculty"})
+                        {selectedRows.length > 0 ? `Apply to ${selectedRows.length} Selected Faculty` : "Set Default Rate Set"}
                       </div>
                       <div className="space-y-1 text-xs">
                         {priceSets.map((s) => (
@@ -3737,14 +4215,25 @@ export default function Billing() {
                             key={s.id}
                             onClick={() => handleBulkAssignPriceSet(s.id)}
                             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium transition-all ${activePriceSet.id === s.id
-                              ? "bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400"
+                              ? "bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400 ring-1 ring-brand-500/30"
                               : "text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-700"
                               }`}
                           >
                             <div>
                               <div className="font-semibold flex items-center gap-1.5">
-                                <span>{s.name}</span>
-                                {s.isDefault && <span className="text-[10px] text-amber-500">★</span>}
+                                <span className={activePriceSet.id === s.id ? "text-brand-600 dark:text-brand-400 font-bold" : ""}>
+                                  {s.name}
+                                </span>
+                                {s.isDefault && (
+                                  <span className="rounded bg-amber-50 px-1 py-0.2 text-[9px] font-semibold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                                    Default
+                                  </span>
+                                )}
+                                {activePriceSet.id === s.id && (
+                                  <span className="rounded bg-brand-100 px-1.5 py-0.2 text-[9px] font-bold text-brand-700 dark:bg-brand-900/60 dark:text-brand-200">
+                                    Active
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10px] text-gray-400">
                                 Sr ₹{s.seniorSupRate} • Jr ₹{s.juniorSupRate} • Theory ₹{s.theoryAssessmentRate}
@@ -3760,10 +4249,11 @@ export default function Billing() {
                   )}
                 </div>
 
-                {/* 👁️ Quick Faculty Pricing Visibility Toggle */}
+                {/* Quick Faculty Pricing Visibility Toggle */}
                 <button
+                  type="button"
                   onClick={handleToggleStaffPricingVisibility}
-                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 text-xs font-medium text-gray-700 shadow-theme-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
                   title="Toggle whether faculty sees pricing calculations and amounts on their claim forms"
                 >
                   {activePriceSet.showPricingToStaff ? (
@@ -3815,11 +4305,6 @@ export default function Billing() {
             onSaveCorrections={handleSaveReviewCorrections}
             onApprove={handleApproveClaim}
             onPreviewPdf={(claim) => handleOpenPdfModal(claim)}
-            onResendLink={(claim) => {
-              const matchedRow = billingRows.find((r) => r.id === claim.staffId || r.staffId === claim.staffId || (r.claimId && r.claimId === claim.id));
-              setActiveReviewClaim(null);
-              handleOpenSendEmailModal(matchedRow);
-            }}
             onClose={() => setActiveReviewClaim(null)}
           />
         )}
@@ -3835,215 +4320,25 @@ export default function Billing() {
           />
         )}
 
-        {/* ============================================================== */}
-        {/* MODAL 5: SEND CLAIM LINKS TO FACULTY (WITH COPY & TEST LINKS)    */}
-        {/* ============================================================== */}
-        {showSendEmailModal &&
-          createPortal(
-            <div
-              className="swal-modal-overlay transition-opacity duration-200"
-              style={{
-                position: "fixed",
-                inset: 0,
-                top: 0,
-                left: 0,
-                right: 0,
-                bottom: 0,
-                width: "100vw",
-                height: "100vh",
-                zIndex: 999999,
-                backgroundColor: "rgba(15, 23, 42, 0.75)",
-                backdropFilter: "blur(4px)",
-                WebkitBackdropFilter: "blur(4px)",
-                overflowY: "auto",
-                display: "flex",
-                alignItems: "flex-start",
-                justifyContent: "center",
-                padding: "1rem",
-                boxSizing: "border-box",
-              }}
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setShowSendEmailModal(false);
-              }}
-            >
-              <div
-                className="relative z-10 my-4 sm:my-8 flex max-h-[92vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-2xl ring-1 ring-black/10 dark:bg-gray-900"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-800">
-                  <div className="flex items-center gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-                      <Mail className="size-5" />
-                    </div>
-                    <div>
-                      <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                        Faculty Remuneration Claim Links Dispatched
-                      </h2>
-                      <p className="text-xs text-gray-500">
-                        Email links have been generated for {sentLinksList.length} faculty member(s) to submit their remuneration claims.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={handleDispatchAllEmailsViaServer}
-                      disabled={isSendingBatchEmail}
-                      className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      <Send className="size-3.5" />
-                      <span>{isSendingBatchEmail ? "Dispatching via Server..." : "Send All Emails (SMTP)"}</span>
-                    </button>
-                    <button
-                      onClick={() => setShowSendEmailModal(false)}
-                      className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-800"
-                    >
-                      <X className="size-5" />
-                    </button>
-                  </div>
-                </div>
 
-                {/* Instructions Banner */}
-                <div className="border-b border-indigo-100 bg-indigo-50/70 px-6 py-3 text-xs text-indigo-900 dark:border-indigo-950 dark:bg-indigo-950/30 dark:text-indigo-200">
-                  <p className="font-semibold">
-                    ✉️ Email dispatched to staff with secure claim link:
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                    Faculty will click the link, confirm duties, enter evaluated subject components and bank details. Once submitted, their data appears here for your review and approval. Once approved, their link is permanently locked with "Your response has been approved".
-                  </p>
-                </div>
-
-                {/* List of Sent Links */}
-                <div className="flex-1 overflow-y-auto p-6">
-                  <div className="space-y-3">
-                    {sentLinksList.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3.5 text-xs dark:border-gray-800 dark:bg-gray-800/40 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-gray-900 dark:text-white">
-                              {item.name}
-                            </span>
-                            {!item.email && (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                                ⚠️ Email Missing
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Editable recipient email */}
-                          <div className="mt-1 flex items-center gap-1.5">
-                            <Mail className="size-3.5 text-gray-400 shrink-0" />
-                            <input
-                              type="email"
-                              value={item.email}
-                              onChange={(e) => handleUpdateSentEmail(idx, e.target.value)}
-                              placeholder="Enter recipient email address..."
-                              className={`w-full max-w-sm rounded border px-2 py-1 text-xs outline-none transition-colors ${!item.email
-                                ? "border-amber-400 bg-amber-50 text-amber-900 placeholder:text-amber-500 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
-                                : "border-gray-300 bg-white text-gray-800 focus:border-indigo-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-                                }`}
-                            />
-                          </div>
-
-                          <div className="mt-1 font-mono text-[10px] text-indigo-600 dark:text-indigo-400 truncate max-w-md">
-                            {item.link}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          {/* Send Email via Server (SMTP) */}
-                          <button
-                            onClick={() => handleSendSingleEmailViaServer(item)}
-                            disabled={!item.email || sendingEmailToken === item.token}
-                            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold shadow-xs ${item.email
-                              ? "bg-indigo-600 text-white hover:bg-indigo-700"
-                              : "bg-gray-200 text-gray-400 cursor-not-allowed dark:bg-gray-700 dark:text-gray-500"
-                              }`}
-                            title={item.email ? `Send email via system SMTP to ${item.email}` : "Please enter email first"}
-                          >
-                            <Send className="size-3.5" />
-                            <span>{sendingEmailToken === item.token ? "Sending..." : "Send Email"}</span>
-                          </button>
-
-                          {/* Send Email via Mailto (Fallback) */}
-                          <a
-                            href={item.email ? getMailtoUrl(item) : undefined}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2 py-1 text-[11px] text-gray-600 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                            title="Open in desktop mail app"
-                          >
-                            <Mail className="size-3" />
-                            <span>Mail App</span>
-                          </a>
-
-                          {/* Copy Link & Message */}
-                          <button
-                            onClick={() => {
-                              const textToCopy = `To: ${item.email || item.name}\nSubject: Remuneration Claim Form - ${collegeInfo.name || "Exam Section"
-                                }\n\nClaim Link: ${item.link}`;
-                              navigator.clipboard.writeText(textToCopy);
-                              Swal.fire({
-                                icon: "success",
-                                title: "Copied to Clipboard",
-                                text: `Copied email text & link for ${item.name}!`,
-                                showConfirmButton: false,
-                                timer: 1500,
-                              });
-                            }}
-                            className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 shadow-xs hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                            title="Copy message and link to clipboard"
-                          >
-                            <Copy className="size-3.5" />
-                            <span>Copy</span>
-                          </button>
-
-                          {/* Open in New Tab to Test */}
-                          <a
-                            href={item.link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
-                            title="Open the claim form in a new tab"
-                          >
-                            <ExternalLink className="size-3.5" />
-                            <span>Open</span>
-                          </a>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Modal Footer */}
-                <div className="flex items-center justify-between border-t border-gray-200 px-6 py-3.5 dark:border-gray-800">
-                  <span className="text-xs text-gray-500">
-                    Total Dispatched: {sentLinksList.length} Faculty
-                  </span>
-                  <button
-                    onClick={() => setShowSendEmailModal(false)}
-                    className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            </div>,
-            document.body
-          )}
 
         {/* ============================================================== */}
         {/* MODAL 6: REMUNERATION PRICE SETS & PRICING SETTINGS MODAL      */}
         {/* ============================================================== */}
         {showRatesModal && (
           <BillingRatesModal
+            collegeId={currentCollegeId}
             currentRates={billingRates}
             selectedCount={selectedRows.length}
             totalCount={billingRows.length}
             onApplyPriceSet={handleApplyPriceSetFromModal}
-            onClose={() => setShowRatesModal(false)}
+            onClose={() => {
+              setShowRatesModal(false);
+              const updatedSets = BillingService.getPriceSets(currentCollegeId);
+              setPriceSets(updatedSets);
+              const def = BillingService.getDefaultPriceSet(currentCollegeId);
+              setActivePriceSet(def);
+            }}
           />
         )}
       </div>

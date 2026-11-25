@@ -819,7 +819,7 @@ span.flatpickr-weekday,
 }
 
 .swal2-container {
-  z-index: 100000 !important;
+  z-index: 10000000 !important;
 }
 
 /* SweetAlert-identical full-screen backdrop for billing modals */
@@ -832,7 +832,7 @@ span.flatpickr-weekday,
   bottom: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
-  z-index: 999999 !important;
+  z-index: 99999 !important;
   background-color: rgba(15, 23, 42, 0.75) !important;
   backdrop-filter: blur(4px) !important;
   -webkit-backdrop-filter: blur(4px) !important;
