@@ -872,7 +872,8 @@ export default function StaffBillingClaim() {
   // ==========================================
   // CASE 0: OTP VERIFICATION CHALLENGE
   // ==========================================
-  if (!isVerified && !isSubmittedState) {
+  // The emailed code comes first, also for a submitted or approved claim: the server shows no details before it.
+  if (!isVerified) {
     const isApprovedClaim = isApprovedState;
 
     return (
