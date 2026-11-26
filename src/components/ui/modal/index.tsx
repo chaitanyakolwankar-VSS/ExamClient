@@ -9,6 +9,8 @@ interface ModalProps {
   title?: string;
   showCloseButton?: boolean;
   isFullscreen?: boolean;
+  /** Classes for the full-screen layer that places the window (default: near the top, page scrolls). */
+  containerClassName?: string;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -19,6 +21,7 @@ export const Modal: React.FC<ModalProps> = ({
   className,
   showCloseButton = true,
   isFullscreen = false,
+  containerClassName = "items-start overflow-y-auto pt-20",
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -50,7 +53,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-99999 flex items-start justify-center overflow-y-auto pt-20"
+      className={`fixed inset-0 z-99999 flex justify-center ${containerClassName}`}
       onClick={onClose}
     >
       <div className="absolute inset-0 h-full w-full bg-black/60"></div>

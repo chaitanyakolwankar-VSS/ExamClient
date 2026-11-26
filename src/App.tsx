@@ -47,6 +47,9 @@ const AttendenceReport = lazy(() => import("./pages/Staff/Reports/AttendenceRepo
 const StaffMaster = lazy(() => import("./pages/Staff/Staff Admin/StaffMaster.tsx"));
 const DutyChart = lazy(() => import("./pages/Staff/Staff Admin/DutyChart.tsx"));
 const ExaminerLetters = lazy(() => import("./pages/Staff/Staff Admin/ExaminerLetters.tsx"));
+const Billing = lazy(() => import("./pages/Staff/Staff Admin/Billing.tsx"));
+// Billing claim form: reached from an emailed link (token + 6-digit code), no staff sign-in.
+const StaffBillingClaim = lazy(() => import("./pages/StaffSite/StaffBillingClaim.tsx"));
 // Student site: reached from an emailed link, no staff sign-in.
 const ForgotPassword = lazy(() => import("./pages/AuthPages/ForgotPassword.tsx"));
 const StudentPortal = lazy(() => import("./pages/StudentSite/StudentPortal.tsx"));
@@ -105,6 +108,7 @@ export default function App() {
               <Route path="DutyChart" element={<DutyChart />} />
               <Route path="SupervisionLetters" element={<DutyChart />} />
               <Route path="ExaminerLetters" element={<ExaminerLetters />} />
+              <Route path="Billing" element={<Billing />} />
                 <Route path="RegularExam" element={<RegularExam />} />
                 <Route path="AtktRevalExam" element={<AtktRevalExam />} />
                   <Route path="EnterEligibility" element={<EnterEligibility />} />
@@ -135,6 +139,8 @@ export default function App() {
           {/* STAFF LETTERS SITE: an emailed link (/t#<token>) and a 6-digit code; its own session, no staff sign-in */}
           <Route path="/t" element={<StaffLinkEntry />} />
           <Route path="/staff-letters" element={<StaffPortal />} />
+          {/* BILLING CLAIM: an emailed link (/billing-claim?token=...) and a 6-digit code */}
+          <Route path="/billing-claim" element={<StaffBillingClaim />} />
 
           {/* AUTHENTICATION (Shared) */}
           <Route path="/signin" element={<SignIn />} />

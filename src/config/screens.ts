@@ -63,6 +63,7 @@ export const SCREENS: Screen[] = [
   { key: "staffMaster", label: "Staff Master", module: "Staff Admin", path: "/Staff/StaffMaster", aliases: ["Staff Masters", "Staff"] },
   { key: "supervisionLetters", label: "Supervision Letters", module: "Staff Admin", path: "/Staff/SupervisionLetters", extraPaths: ["/Staff/DutyChart"], aliases: ["Duty Chart", "Supervision Letter", "Duty Charts"] },
   { key: "examinerLetters", label: "Examiner Letters", module: "Staff Admin", path: "/Staff/ExaminerLetters", aliases: ["Examiner Letter", "Appointment Letters", "Moderator Letters"] },
+  { key: "billing", label: "Billing", module: "Staff Admin", path: "/Staff/Billing", aliases: ["Exam Billing", "Remuneration"] },
 
   { key: "regularExam", label: "Regular Exam", module: "Conduct Exam", path: "/Staff/RegularExam", aliases: ["Regular Exams"] },
   { key: "atktRevalExam", label: "ATKT/Reval Exam", module: "Conduct Exam", path: "/Staff/AtktRevalExam", aliases: ["ATKT Reval Exam", "ATKT Exam", "Reval Exam"] },
