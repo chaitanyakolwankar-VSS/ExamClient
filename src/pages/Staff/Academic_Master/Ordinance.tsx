@@ -157,13 +157,13 @@ export default function Ordinance() {
   const filters = useMemo(() => ({}), []);
 
   // The AllowExamAssignment action drives ATKT/Revaluation assignment, not result processing, so
-  // it is only meaningful on a KT or Revaluation rule set. Hide it from the action dropdown for
+  // it is only meaningful on a KT, Re-Exam or Revaluation rule set. Hide it from the action dropdown for
   // every other exam type (e.g. Regular).
   const availableActions = useMemo(() => {
     const activeExamType = ruleSets.find((rs) => rs.ruleSetId === ruleSet)?.examType || "";
     // Exam type labels vary ("KT", "A.T.K.T", "ATKT", "Revaluation"), so normalise before matching.
     const normalisedExamType = activeExamType.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const allowsAssignment = ["KT", "ATKT", "REVAL", "REVALUATION"].includes(normalisedExamType);
+    const allowsAssignment = ["KT", "ATKT", "REEXAM", "REVAL", "REVALUATION"].includes(normalisedExamType);
     return allowsAssignment
       ? metadataActions
       : metadataActions.filter((a) => a.value !== "AllowExamAssignment");
