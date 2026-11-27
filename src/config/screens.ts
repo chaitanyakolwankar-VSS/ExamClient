@@ -67,6 +67,7 @@ export const SCREENS: Screen[] = [
 
   { key: "regularExam", label: "Regular Exam", module: "Conduct Exam", path: "/Staff/RegularExam", aliases: ["Regular Exams"] },
   { key: "atktRevalExam", label: "ATKT/Reval Exam", module: "Conduct Exam", path: "/Staff/AtktRevalExam", aliases: ["ATKT Reval Exam", "ATKT Exam", "Reval Exam"] },
+  { key: "examFees", label: "Exam Fees", module: "Conduct Exam", path: "/Staff/ExamFees", aliases: ["Exam Fee", "ATKT Fees", "Revaluation Fees"] },
   { key: "assignSeatNo", label: "Assign Seat No", module: "Conduct Exam", path: "/Staff/AssignSeatNo", aliases: ["Assign Seat Number", "Seat No"] },
 
   { key: "marksEntry", label: "Enter Marks", module: "Marks Entry", path: "/Staff/MarksEntry", aliases: ["Marks Entry"] },

@@ -19,6 +19,7 @@ const ExamMaster = lazy(() => import("./pages/Staff/Academic_Master/ExamMaster.t
 const RegularExam = lazy(() => import("./pages/Staff/ConductExam/RegularExam.tsx"));
 const AssignSeatNo = lazy(() => import("./pages/Staff/ConductExam/AssignSeatNo.tsx"));
 const AtktRevalExam = lazy(() => import("./pages/Staff/ConductExam/AtktRevalExam.tsx"));
+const ExamFees = lazy(() => import("./pages/Staff/ConductExam/ExamFees.tsx"));
 const PlatformColleges = lazy(() => import("./pages/Platform/Colleges"));
 const PlatformNewCollege = lazy(() => import("./pages/Platform/NewCollege"));
 const PlatformCollegeDetail = lazy(() => import("./pages/Platform/CollegeDetail"));
@@ -111,6 +112,7 @@ export default function App() {
               <Route path="Billing" element={<Billing />} />
                 <Route path="RegularExam" element={<RegularExam />} />
                 <Route path="AtktRevalExam" element={<AtktRevalExam />} />
+                <Route path="ExamFees" element={<ExamFees />} />
                   <Route path="EnterEligibility" element={<EnterEligibility />} />
                  <Route path="GenerateHallTicket" element={<GenerateHallTicket />} />
                 <Route path="MarksEntry" element={<MarksEntry />} />

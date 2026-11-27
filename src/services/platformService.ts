@@ -208,7 +208,52 @@ export const platformService = {
     const res = await apiClient.post<{ sent: boolean; message: string }>(`${emailAccountUrl(collegeId)}/test`, { to });
     return res.data;
   },
+
+  // ---- Payment gateway accounts (null college = the platform default) ----
+  async getPaymentAccount(collegeId: string | null): Promise<PaymentAccountView> {
+    const res = await apiClient.get<PaymentAccountView>(paymentAccountUrl(collegeId));
+    return res.data;
+  },
+  async savePaymentAccount(collegeId: string | null, input: PaymentAccountInput): Promise<PaymentAccountView> {
+    const res = await apiClient.put<PaymentAccountView>(paymentAccountUrl(collegeId), input);
+    return res.data;
+  },
+  async deletePaymentAccount(collegeId: string | null): Promise<void> {
+    await apiClient.delete(paymentAccountUrl(collegeId));
+  },
 };
+
+const paymentAccountUrl = (collegeId: string | null) => (collegeId ? `/Platform/payment/college/${collegeId}` : "/Platform/payment/default");
+
+export interface PaymentProviderInfo {
+  provider: string;
+  displayName: string;
+  needsMerchantId: boolean;
+  secretFields: { key: string; label: string; isSecret: boolean }[];
+}
+
+/** A payment gateway account as the API shows it: never the secrets, only which ones are saved. */
+export interface PaymentAccountView {
+  exists: boolean;
+  provider: string | null;
+  merchantId: string | null;
+  isTestMode: boolean;
+  isEnabled: boolean;
+  savedSecrets: string[];
+  updatedAt: string | null;
+  /** For a college without its own account: whether the platform default will be used. */
+  defaultExists: boolean;
+  providers: PaymentProviderInfo[];
+}
+
+export interface PaymentAccountInput {
+  provider: string;
+  merchantId?: string;
+  isTestMode: boolean;
+  isEnabled: boolean;
+  /** A blank secret keeps the saved value. */
+  secrets: Record<string, string>;
+}
 
 const emailAccountUrl = (collegeId: string | null) => (collegeId ? `/Platform/email/colleges/${collegeId}` : "/Platform/email/default");
 
