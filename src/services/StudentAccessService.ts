@@ -210,3 +210,94 @@ export interface StudentSaveResult {
   changed: string[];
   home: StudentHome;
 }
+
+/** The student site as this browser sees it; the API only accepts an address it already trusts. */
+const siteUrl = () => `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/+$/, "");
+
+export type SubjectStatus = "Failed" | "Absent" | "Passed" | "NotAttempted" | string;
+
+export interface ApplicationFee {
+  lines: { label: string; amount: number }[];
+  total: number;
+  isExempt: boolean;
+  isLate: boolean;
+  category: string | null;
+}
+
+export interface ApplicationPayment {
+  orderNo: string;
+  status: "Created" | "Pending" | "Success" | "Failed" | "Expired" | "Mismatch";
+  amount: number;
+  message: string | null;
+  createdAt: string;
+}
+
+export interface ApplicationSubject {
+  subjectId: string;
+  code: string;
+  name: string;
+  status: SubjectStatus;
+  marks: string | null;
+  selectable: boolean;
+  suggested: boolean;
+  reason: string | null;
+}
+
+export interface StudentApplicationState {
+  status: "Draft" | "Paid" | "Assigned" | "AssignFailed" | "Cancelled" | "Refunded";
+  subjectIds: string[];
+  amountDue: number;
+  fee: ApplicationFee | null;
+  receiptNo: string | null;
+  paidAt: string | null;
+  paidVia: "Online" | "Office" | "Waived" | null;
+  assignedAt: string | null;
+  lastPayment: ApplicationPayment | null;
+}
+
+/** api/StudentAccess/application: an ATKT, re-exam or revaluation application link. */
+export interface StudentApplicationView {
+  collegeName: string;
+  studentName: string;
+  studentId: string;
+  examName: string;
+  kind: string;
+  kindLabel: string;
+  basedOn: string | null;
+  opensAt: string | null;
+  closesAt: string | null;
+  isOpen: boolean;
+  notes: string | null;
+  message: string | null;
+  maxSubjects: number | null;
+  subjects: ApplicationSubject[];
+  application: StudentApplicationState | null;
+}
+
+export interface ApplicationPayResult {
+  paid: boolean;
+  amount: number;
+  orderNo: string | null;
+  redirect: null | { url: string; method: "GET" | "POST"; fields: Record<string, string> };
+}
+
+export const StudentApplicationService = {
+  async view(): Promise<StudentApplicationView> {
+    return (await studentClient.get<StudentApplicationView>("/StudentAccess/application")).data;
+  },
+  async quote(subjectIds: string[]): Promise<ApplicationFee> {
+    return (await studentClient.post<ApplicationFee>("/StudentAccess/application/quote", { subjectIds })).data;
+  },
+  async pay(subjectIds: string[]): Promise<ApplicationPayResult> {
+    return (await studentClient.post<ApplicationPayResult>("/StudentAccess/application/pay", { subjectIds, appUrl: siteUrl() })).data;
+  },
+  /** The gateway sent the student back: the API checks the payment itself (no order number goes in). */
+  async checkPayment(): Promise<StudentApplicationView> {
+    return (await studentClient.post<StudentApplicationView>("/StudentAccess/application/payment")).data;
+  },
+  async receipt(): Promise<{ blob: Blob; fileName: string }> {
+    const res = await studentClient.get<Blob>("/StudentAccess/application/receipt", { responseType: "blob" });
+    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(res.headers["content-disposition"] ?? ""));
+    return { blob: res.data, fileName: match ? decodeURIComponent(match[1]) : "Receipt.pdf" };
+  },
+};

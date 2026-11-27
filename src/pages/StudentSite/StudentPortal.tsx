@@ -8,6 +8,7 @@ import { StudentAccessService, studentReason, studentStore } from "../../service
 import type { LinkInfo, StudentHome } from "../../services/StudentAccessService";
 import StudentDetailsForm from "./StudentDetailsForm";
 import StudentHallTicket from "./StudentHallTicket";
+import StudentExamApplication from "./StudentExamApplication";
 import { day } from "./format";
 
 /**
@@ -211,9 +212,14 @@ export default function StudentPortal() {
           </Button>
         }
       >
-        <PageMeta title={`${home.college} | ${home.taskType === "HALL_TICKET" ? "Hall ticket" : "My details"}`} description="Your student details" />
+        <PageMeta
+          title={`${home.college} | ${home.taskType === "HALL_TICKET" ? "Hall ticket" : home.taskType === "ATKT_PAYMENT" ? "Exam application" : "My details"}`}
+          description="Your student details"
+        />
         {home.taskType === "HALL_TICKET" ? (
           <StudentHallTicket home={home} onEnded={() => loadHome()} />
+        ) : home.taskType === "ATKT_PAYMENT" ? (
+          <StudentExamApplication onEnded={() => loadHome()} />
         ) : (
           <StudentDetailsForm home={home} onHome={setHome} onEnded={() => loadHome()} />
         )}
@@ -251,7 +257,11 @@ export default function StudentPortal() {
           <>
             <h1 className="text-2xl font-semibold">Hi {info.firstName || "there"}</h1>
             <p className="mt-2 text-muted-foreground">
-              {info.taskType === "HALL_TICKET" ? `Your hall ticket is ready. The link works until ${day(info.deadline)}.` : `${task} by ${day(info.deadline)}.`}
+              {info.taskType === "HALL_TICKET"
+                ? `Your hall ticket is ready. The link works until ${day(info.deadline)}.`
+                : info.taskType === "ATKT_PAYMENT"
+                  ? `Apply and pay by ${day(info.deadline)}.`
+                  : `${task} by ${day(info.deadline)}.`}
             </p>
           </>
         ) : (
