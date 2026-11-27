@@ -678,7 +678,7 @@ export default function ExamApplications() {
 
         {tab === "report" && (
           <section>
-            <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-3">
               <div>
                 <label className={LABEL}>From</label>
                 <input type="date" className={DATE_INPUT} value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -688,14 +688,14 @@ export default function ExamApplications() {
                 <input type="date" className={DATE_INPUT} value={to} onChange={(e) => setTo(e.target.value)} />
               </div>
               <Select label="Kind" placeholder="All" options={KIND_OPTIONS} value={kind} onChange={setKind} />
-              <div className="flex gap-2">
+            </div>
+            <div className="mt-3 flex flex-wrap justify-end gap-2">
                 <Button onClick={() => void loadReport()} disabled={loadingReport}>
                   {loadingReport ? "Loading…" : "Show report"}
                 </Button>
                 <Button variant="outline" onClick={() => void downloadExcel()} disabled={downloading} startIcon={<Download className="size-4" />}>
                   {downloading ? "Preparing…" : "Download Excel"}
                 </Button>
-              </div>
             </div>
             <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
               {selected ? `Only the exam chosen on the Applications tab: ${selected.examName}.` : "All exams. Choose an exam on the Applications tab to limit the report to it."}
