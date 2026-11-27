@@ -90,7 +90,7 @@ const viewToForm = (v: ExamFeeView): FormState => {
     opensAt: toLocalInput(v.opensAt),
     closeDate: closes && closesValid ? localDate(closes) : "",
     closeTime: closes && closesValid ? localTime(closes) : DEFAULT_CLOSE_TIME,
-    perSubject: v.perSubjectFee === null ? "" : String(v.perSubjectFee),
+    perSubject: !v.exists || v.perSubjectFee === null ? "" : String(v.perSubjectFee),
     maxSubject: v.maxSubjectFee === null ? "" : String(v.maxSubjectFee),
     fixedFee: v.fixedFee ? String(v.fixedFee) : "",
     fixedLabel: v.fixedFeeLabel ?? "",
