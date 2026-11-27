@@ -26,6 +26,8 @@ import {
   AtktCell,
   AtktSubjectColumn,
 } from "../../../services/AtktRevalExamService";
+import { ExamApplicationsService } from "../../../services/ExamApplicationsService";
+import type { ExamFeeStatus } from "../../../services/ExamApplicationsService";
 import Swal from "sweetalert2";
 import { Loader2, Save, Trash2, Users, FileSpreadsheet, Info } from "lucide-react";
 
@@ -39,9 +41,9 @@ export type RenderResult = {
   colSpan?: number;
   skip?: boolean;
 };
-interface Column<T = any> {
+interface Column<T = AtktStudentRow> {
   key: string;
-  label: string;
+  label: React.ReactNode;
   className?: string;
   sortable?: boolean;
   group?: boolean;
@@ -117,6 +119,36 @@ const SelectableCell = React.memo(function SelectableCell({
     </div>
   );
 });
+
+const rupee = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+
+/** A fee already taken for this student (online, at the office, or waived). */
+const hasFee = (f: ExamFeeStatus | undefined): f is ExamFeeStatus =>
+  !!f && (f.status === "Paid" || f.status === "Assigned" || f.status === "AssignFailed");
+
+const CHIP = "mt-0.5 inline-block max-w-full truncate rounded-full px-1.5 py-px text-[10px] font-medium";
+
+/** Small fee-status chip next to a student; `assigned` adds a grey chip when no fee is recorded. */
+function FeeChip({ fee, assigned }: { fee: ExamFeeStatus | undefined; assigned: boolean }) {
+  if (!fee) {
+    return assigned ? (
+      <span className={`${CHIP} bg-gray-100 text-gray-500 dark:bg-white/[0.05] dark:text-gray-400`}>No fee recorded</span>
+    ) : null;
+  }
+  if (fee.status === "Draft") {
+    return <span className={`${CHIP} bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400`}>Applied, not paid</span>;
+  }
+  if (fee.status === "Refunded") {
+    return <span className={`${CHIP} bg-gray-100 text-gray-600 dark:bg-white/[0.05] dark:text-gray-400`}>Refunded</span>;
+  }
+  const label = fee.paidVia === "Online" ? "Paid online" : fee.paidVia === "Office" ? "Paid at office" : fee.paidVia === "Waived" ? "No fee (category)" : "Paid";
+  const title = fee.receiptNo ? `Receipt ${fee.receiptNo} · ${rupee(fee.amount)}` : undefined;
+  return (
+    <span title={title} className={`${CHIP} bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400`}>
+      {label}
+    </span>
+  );
+}
 
 const tileBorder: Record<string, string> = {
   Failed: "border-red-300 dark:border-red-900/40",
@@ -243,6 +275,9 @@ export default function AtktRevalExam() {
   /** The filter the loaded matrix belongs to; every write replays it. */
   const [appliedFilter, setAppliedFilter] = useState<AtktMatrixRequest | null>(null);
 
+  /** Fee status per student for the target exam; null until loaded (or when it could not be). */
+  const [feeStatus, setFeeStatus] = useState<Record<string, ExamFeeStatus> | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -300,6 +335,23 @@ export default function AtktRevalExam() {
   useEffect(() => {
     resetMatrix();
   }, [editMode]);
+
+  // 🔹 Fee status follows the loaded student list; a failure just leaves the chips out
+  useEffect(() => {
+    setFeeStatus(null);
+    if (!appliedFilter?.targetExamId) return;
+    let cancelled = false;
+    ExamApplicationsService.feeStatus(appliedFilter.targetExamId)
+      .then((list) => {
+        if (!cancelled) setFeeStatus(Object.fromEntries(list.map((f) => [f.stdMstId, f])));
+      })
+      .catch(() => {
+        /* the chips are optional */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [appliedFilter]);
 
   const resetMatrix = () => {
     setMatrix(null);
@@ -468,7 +520,18 @@ export default function AtktRevalExam() {
     const base: Column<AtktStudentRow>[] = [
       { key: "studentId", label: "Student ID", sortable: true },
       { key: "seatNo", label: "Seat No", sortable: true, render: (row) => row.seatNo || "—" },
-      { key: "studentName", label: "Student Name", sortable: true, className: "text-left min-w-[200px]" },
+      {
+        key: "studentName",
+        label: "Student Name",
+        sortable: true,
+        className: "text-left min-w-[200px]",
+        render: (row) => (
+          <div>
+            <div>{row.studentName}</div>
+            {feeStatus && <FeeChip fee={feeStatus[row.stdMstId]} assigned={row.isAssigned} />}
+          </div>
+        ),
+      },
       {
         key: "sourceExamName",
         label: "Source attempt",
@@ -597,11 +660,11 @@ export default function AtktRevalExam() {
             </div>
           );
         },
-      } as any);
+      });
     });
 
     return base;
-  }, [matrix, selections, mode, editMode, toggleSubject, toggleHead]);
+  }, [matrix, selections, mode, editMode, toggleSubject, toggleHead, feeStatus]);
 
   // ================= API CALLS =================
 
@@ -740,9 +803,13 @@ export default function AtktRevalExam() {
   const handleDelete = async (row: AtktStudentRow) => {
     if (!appliedFilter) return;
 
+    const fee = feeStatus?.[row.stdMstId];
+    const feeText = hasFee(fee)
+      ? ` ${row.studentName} paid ${rupee(fee.amount)} (receipt ${fee.receiptNo ?? "none"}). Removing them does not refund the fee; refund it at the office, or register them again from Exam Applications.`
+      : "";
     const result = await Swal.fire({
       title: "Are you sure?",
-      text: `${row.studentName} will be removed from this exam. Do you want to proceed?`,
+      text: `${row.studentName} will be removed from this exam.${feeText} Do you want to proceed?`,
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#2647dcff",
@@ -1054,6 +1121,7 @@ export default function AtktRevalExam() {
                               {row.seatNo || row.studentId}
                               {mode === MODE_ATKT ? ` · ${row.backlogCount}` : ""}
                             </div>
+                            {feeStatus && <FeeChip fee={feeStatus[row.stdMstId]} assigned={row.isAssigned} />}
                           </div>
                           <Switch
                             label=""

@@ -268,6 +268,10 @@ export interface StudentApplicationView {
   closesAt: string | null;
   isOpen: boolean;
   notes: string | null;
+  /** The declaration the student accepts before paying. */
+  declaration: string;
+  /** A note printed under the subjects on the application form, when there is one. */
+  formNote: string | null;
   message: string | null;
   maxSubjects: number | null;
   subjects: ApplicationSubject[];
@@ -281,6 +285,12 @@ export interface ApplicationPayResult {
   redirect: null | { url: string; method: "GET" | "POST"; fields: Record<string, string> };
 }
 
+async function applicationPdf(part: "form" | "receipt", fallbackName: string): Promise<{ blob: Blob; fileName: string }> {
+  const res = await studentClient.get<Blob>(`/StudentAccess/application/${part}`, { responseType: "blob" });
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(res.headers["content-disposition"] ?? ""));
+  return { blob: res.data, fileName: match ? decodeURIComponent(match[1]) : fallbackName };
+}
+
 export const StudentApplicationService = {
   async view(): Promise<StudentApplicationView> {
     return (await studentClient.get<StudentApplicationView>("/StudentAccess/application")).data;
@@ -289,15 +299,16 @@ export const StudentApplicationService = {
     return (await studentClient.post<ApplicationFee>("/StudentAccess/application/quote", { subjectIds })).data;
   },
   async pay(subjectIds: string[]): Promise<ApplicationPayResult> {
-    return (await studentClient.post<ApplicationPayResult>("/StudentAccess/application/pay", { subjectIds, appUrl: siteUrl() })).data;
+    return (await studentClient.post<ApplicationPayResult>("/StudentAccess/application/pay", { subjectIds, declared: true, appUrl: siteUrl() })).data;
   },
   /** The gateway sent the student back: the API checks the payment itself (no order number goes in). */
   async checkPayment(): Promise<StudentApplicationView> {
     return (await studentClient.post<StudentApplicationView>("/StudentAccess/application/payment")).data;
   },
-  async receipt(): Promise<{ blob: Blob; fileName: string }> {
-    const res = await studentClient.get<Blob>("/StudentAccess/application/receipt", { responseType: "blob" });
-    const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(String(res.headers["content-disposition"] ?? ""));
-    return { blob: res.data, fileName: match ? decodeURIComponent(match[1]) : "Receipt.pdf" };
+  form() {
+    return applicationPdf("form", "Application-form.pdf");
+  },
+  receipt() {
+    return applicationPdf("receipt", "Receipt.pdf");
   },
 };

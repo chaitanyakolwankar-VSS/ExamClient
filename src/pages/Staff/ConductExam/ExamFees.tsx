@@ -15,6 +15,7 @@ import type {
   ExamFeeInput,
   ExamFeePreviewRow,
   ExamFeeView,
+  FormWordingView,
 } from "../../../services/ExamFeesService";
 
 type Notice = { variant: "success" | "error" | "warning" | "info"; message: string };
@@ -169,6 +170,53 @@ export default function ExamFees() {
   const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+
+  // Application form wording (college-wide)
+  const [wording, setWording] = useState<FormWordingView | null>(null);
+  const [declaration, setDeclaration] = useState("");
+  const [formNote, setFormNote] = useState("");
+  const [noNote, setNoNote] = useState(false);
+  const [wordingBusy, setWordingBusy] = useState(false);
+  const [wordingNotice, setWordingNotice] = useState<Notice | null>(null);
+
+  const applyWording = useCallback((w: FormWordingView) => {
+    setWording(w);
+    setDeclaration(w.declarationIsDefault ? "" : w.declaration);
+    setFormNote(w.note === null || w.noteIsDefault ? "" : w.note);
+    setNoNote(w.note === null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    ExamFeesService.formWording()
+      .then((w) => {
+        if (!cancelled) applyWording(w);
+      })
+      .catch((err) => {
+        if (!cancelled) setWordingNotice({ variant: "error", message: examFeesErrorMessage(err, "The form wording could not be loaded.") });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyWording]);
+
+  const saveWording = async () => {
+    setWordingBusy(true);
+    setWordingNotice(null);
+    try {
+      const w = await ExamFeesService.saveFormWording({
+        declaration: declaration.trim() || undefined,
+        note: noNote ? undefined : formNote.trim() || undefined,
+        noNote,
+      });
+      applyWording(w);
+      setWordingNotice({ variant: "success", message: "Form wording saved." });
+    } catch (err) {
+      setWordingNotice({ variant: "error", message: examFeesErrorMessage(err, "The form wording could not be saved.") });
+    } finally {
+      setWordingBusy(false);
+    }
+  };
 
   const loadExams = useCallback(async (course: string, year: string) => {
     setLoadingExams(true);
@@ -541,6 +589,65 @@ export default function ExamFees() {
           </section>
         )}
       </ComponentCard>
+
+      <div className="mt-6">
+        <ComponentCard title="Application form wording" desc="Printed on every student's application form (all exams of this college).">
+          {wordingNotice && <Alert variant={wordingNotice.variant} title="Form wording" message={wordingNotice.message} onClose={() => setWordingNotice(null)} />}
+          {!wording ? (
+            !wordingNotice && (
+              <p className="flex items-center gap-2 text-sm text-gray-500">
+                <Loader2 className="size-4 animate-spin" /> Loading…
+              </p>
+            )
+          ) : (
+            <>
+              <div>
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs text-gray-500 dark:text-gray-400">
+                    Declaration the student accepts{wording.declarationIsDefault && " (built-in)"}
+                  </label>
+                  <Button variant="outline" size="sm" disabled={wordingBusy || declaration === ""} onClick={() => setDeclaration("")}>
+                    Use the built-in text
+                  </Button>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={2000}
+                  placeholder={wording.defaultDeclaration}
+                  className="w-full rounded-lg border border-gray-300 bg-transparent px-4 py-2.5 text-sm text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/20 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                  value={declaration}
+                  onChange={(e) => setDeclaration(e.target.value)}
+                />
+                {declaration === "" && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Blank: the built-in text is printed.</p>}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-gray-500 dark:text-gray-400">
+                  Note under the subjects{wording.noteIsDefault && !noNote && " (built-in)"}
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  disabled={noNote}
+                  placeholder={wording.defaultNote}
+                  className="w-full rounded-lg border border-gray-300 bg-transparent px-4 py-2.5 text-sm text-gray-800 shadow-theme-xs focus:border-brand-300 focus:outline-hidden focus:ring-3 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                  value={formNote}
+                  onChange={(e) => setFormNote(e.target.value)}
+                />
+                <div className="mt-2">
+                  <Checkbox label="No note" checked={noNote} onChange={setNoNote} />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <Button onClick={() => void saveWording()} disabled={wordingBusy} startIcon={<Save className="size-4" />}>
+                  {wordingBusy ? "Saving…" : "Save"}
+                </Button>
+              </div>
+            </>
+          )}
+        </ComponentCard>
+      </div>
     </>
   );
 }

@@ -34,7 +34,7 @@ import type {
 
 type Notice = { variant: "success" | "error" | "warning" | "info"; message: string };
 type Tab = "applications" | "report";
-type Filter = "all" | "notApplied" | "unpaid" | "paid" | "attention";
+type Filter = "all" | "notApplied" | "unpaid" | "paid" | "byStaff" | "attention";
 
 const StepHeading = ({ n, title }: { n: number; title: string }) => (
   <h4 className="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-800 dark:text-white/90">
@@ -95,7 +95,8 @@ const FILTERS: { value: Filter; label: string; test: (r: ExamApplicationRow) => 
   { value: "notApplied", label: "Not applied", test: (r) => r.status === null },
   { value: "unpaid", label: "Unpaid", test: (r) => r.status === "Draft" },
   { value: "paid", label: "Paid", test: isPaid },
-  { value: "attention", label: "Needs attention", test: (r) => r.status === "AssignFailed" || r.paidTwice },
+  { value: "byStaff", label: "Registered by staff", test: (r) => r.registeredByStaff },
+  { value: "attention", label: "Needs attention", test: (r) => r.status === "AssignFailed" || r.paidTwice || r.notInExam },
 ];
 
 /** Asks for a line of text; resolves to null when cancelled. */
@@ -295,6 +296,11 @@ export default function ExamApplications() {
     const text = await askText("Refund done", "Note (for example the refund reference)", "Save");
     if (text) await act(row, () => ExamApplicationsService.refundDone(id, text), "The refund could not be saved.");
   };
+  const recordOfficeFee = async (row: ExamApplicationRow) => {
+    if (!examId) return;
+    const text = await askText("Record office fee", "Office receipt number or reference", "Save");
+    if (text) await act(row, () => ExamApplicationsService.recordOfficeFee(examId, row.stdMstId, text), "The fee could not be recorded.");
+  };
   const receipt = async (row: ExamApplicationRow) => {
     if (!row.applicationId) return;
     setWorkingId(row.stdMstId);
@@ -302,7 +308,7 @@ export default function ExamApplications() {
       const { blob, fileName } = await ExamApplicationsService.receipt(row.applicationId);
       saveBlob(blob, fileName);
     } catch (err) {
-      setNotice({ variant: "error", message: examFeesErrorMessage(err, "The receipt could not be downloaded.") });
+      setNotice({ variant: "error", message: examFeesErrorMessage(err, "The form and receipt could not be downloaded.") });
     } finally {
       setWorkingId("");
     }
@@ -564,6 +570,7 @@ export default function ExamApplications() {
                       <Chip label="Applied" value={data.applied} />
                       <Chip label="Paid" value={data.paid} />
                       <Chip label="In the exam" value={data.assigned} />
+                      <Chip label="Registered by staff" value={data.registeredByStaff} />
                       <Chip label="Need attention" value={data.needAttention} />
                       <Chip label="Collected" value={rupee(data.collected)} />
                     </div>
@@ -619,7 +626,13 @@ export default function ExamApplications() {
                                 <td className={CELL}>{r.name}</td>
                                 <td className={CELL}>{r.linkState}</td>
                                 <td className={CELL}>
-                                  {statusText(r.status)}
+                                  {r.registeredByStaff ? (
+                                    <span className="text-warning-700 dark:text-orange-400">Registered by staff · no fee recorded</span>
+                                  ) : r.notInExam ? (
+                                    <span className="text-error-600 dark:text-error-400">Paid · removed from the exam</span>
+                                  ) : (
+                                    statusText(r.status)
+                                  )}
                                   {r.assignError && <div className="text-xs text-error-600 dark:text-error-400">{r.assignError}</div>}
                                   {r.paidTwice && (
                                     <span className="mt-1 inline-block rounded-full bg-error-50 px-2 py-0.5 text-xs font-medium text-error-700 dark:bg-error-500/15 dark:text-error-400">
@@ -646,7 +659,12 @@ export default function ExamApplications() {
                                         </Button>
                                       </>
                                     )}
-                                    {(r.status === "AssignFailed" || r.status === "Paid") && (
+                                    {r.registeredByStaff && (
+                                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void recordOfficeFee(r)}>
+                                        Record office fee
+                                      </Button>
+                                    )}
+                                    {(r.status === "AssignFailed" || r.status === "Paid" || r.notInExam) && (
                                       <Button size="sm" variant="outline" disabled={busy} onClick={() => void registerAgain(r)}>
                                         Register again
                                       </Button>
@@ -658,7 +676,7 @@ export default function ExamApplications() {
                                     )}
                                     {isPaid(r) && (
                                       <Button size="sm" variant="outline" disabled={busy} onClick={() => void receipt(r)} startIcon={<Download className="size-3.5" />}>
-                                        Receipt
+                                        Form &amp; receipt
                                       </Button>
                                     )}
                                   </div>

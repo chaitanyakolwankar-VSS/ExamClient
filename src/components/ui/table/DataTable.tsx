@@ -10,7 +10,7 @@ type RenderResult = {
 
 interface Column<T = any> {
   key: string;
-  label: string;
+  label: React.ReactNode;
   className?: string;
   sortable?: boolean;
   group?: boolean;

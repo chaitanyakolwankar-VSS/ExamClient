@@ -64,6 +64,21 @@ export interface ExamFeePreviewRow {
   examples: { subjects: number; onTime: number; late: number | null }[];
 }
 
+export interface FormWordingView {
+  declaration: string;
+  note: string | null;
+  declarationIsDefault: boolean;
+  noteIsDefault: boolean;
+  defaultDeclaration: string;
+  defaultNote: string;
+}
+
+export interface FormWordingInput {
+  declaration?: string;
+  note?: string;
+  noNote: boolean;
+}
+
 /** The API answers errors with { message }; this pulls the text out. */
 export const examFeesErrorMessage = (err: unknown, fallback = "Something went wrong. Please try again."): string => {
   if (axios.isAxiosError(err)) {
@@ -74,6 +89,14 @@ export const examFeesErrorMessage = (err: unknown, fallback = "Something went wr
 };
 
 export const ExamFeesService = {
+  async formWording(): Promise<FormWordingView> {
+    const res = await apiClient.get<FormWordingView>("/ExamFees/form-wording");
+    return res.data;
+  },
+  async saveFormWording(input: FormWordingInput): Promise<FormWordingView> {
+    const res = await apiClient.put<FormWordingView>("/ExamFees/form-wording", input);
+    return res.data;
+  },
   async exams(courseId: string, ayid: string): Promise<ExamFeeExamDto[]> {
     const res = await apiClient.get<ExamFeeExamDto[]>("/ExamFees/exams", { params: { courseId, ayid } });
     return res.data;

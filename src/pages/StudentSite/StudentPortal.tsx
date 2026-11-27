@@ -273,7 +273,10 @@ export default function StudentPortal() {
 
         {info.updatedAt && step === "link" && (
           <p className="mt-4 flex items-center gap-1.5 text-sm text-success-600 dark:text-success-400">
-            <CheckCircle2 className="size-4" /> Saved on {day(info.updatedAt)}. You can still edit.
+            <CheckCircle2 className="size-4" />{" "}
+            {info.taskType === "ATKT_PAYMENT"
+              ? `Paid on ${day(info.updatedAt)}. Sign in to download your application form and receipt.`
+              : `Saved on ${day(info.updatedAt)}. You can still edit.`}
           </p>
         )}
         {notice && <p className="mt-4 text-sm text-muted-foreground">{notice}</p>}

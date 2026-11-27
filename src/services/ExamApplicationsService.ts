@@ -62,6 +62,11 @@ export interface ExamApplicationRow {
   assignError: string | null;
   paidTwice: boolean;
   note: string | null;
+  inExam: boolean;
+  /** In the exam with no fee recorded (registered on the ATKT/Reval Exam screen). */
+  registeredByStaff: boolean;
+  /** Paid and was registered, but removed on the ATKT/Reval Exam screen. */
+  notInExam: boolean;
 }
 
 export interface ExamApplicationExam {
@@ -75,9 +80,20 @@ export interface ExamApplicationExam {
   applied: number;
   paid: number;
   assigned: number;
+  registeredByStaff: number;
   needAttention: number;
   collected: number;
   rows: ExamApplicationRow[];
+}
+
+/** Fee status of one student for an exam, shown on the ATKT/Reval Exam screen. */
+export interface ExamFeeStatus {
+  stdMstId: string;
+  status: "Draft" | "Paid" | "Assigned" | "AssignFailed" | "Refunded";
+  paidVia: PaidVia | null;
+  receiptNo: string | null;
+  amount: number;
+  paidAt: string | null;
 }
 
 export interface FeeReportRow {
@@ -171,6 +187,12 @@ export const ExamApplicationsService = {
   async exam(examId: string): Promise<ExamApplicationExam> {
     return (await apiClient.get<ExamApplicationExam>(`/ExamApplications/exam/${examId}`)).data;
   },
+  async feeStatus(examId: string): Promise<ExamFeeStatus[]> {
+    return (await apiClient.get<ExamFeeStatus[]>(`/ExamApplications/exam/${examId}/fee-status`)).data;
+  },
+  async recordOfficeFee(examId: string, stdMstId: string, text: string): Promise<ExamApplicationRow> {
+    return (await apiClient.post<ExamApplicationRow>(`/ExamApplications/exam/${examId}/student/${stdMstId}/office`, { text })).data;
+  },
   async markPaidAtOffice(applicationId: string, text: string): Promise<ExamApplicationRow> {
     return (await apiClient.post<ExamApplicationRow>(`/ExamApplications/${applicationId}/office`, { text })).data;
   },
@@ -184,7 +206,7 @@ export const ExamApplicationsService = {
     return (await apiClient.post<ExamApplicationRow>(`/ExamApplications/${applicationId}/refund-done`, { text })).data;
   },
   receipt(applicationId: string) {
-    return getBlob(`/ExamApplications/${applicationId}/receipt`, {}, "Receipt.pdf");
+    return getBlob(`/ExamApplications/${applicationId}/receipt`, {}, "Application-and-receipt.pdf");
   },
   async report(q: FeeReportQuery): Promise<FeeReport> {
     const res = await apiClient.get<FeeReport>("/ExamApplications/report", {

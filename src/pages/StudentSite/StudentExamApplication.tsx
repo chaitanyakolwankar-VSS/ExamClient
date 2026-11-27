@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Clock, Download, Info, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { Check, CheckCircle2, Clock, Download, Info, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StudentApplicationService, studentReason } from "../../services/StudentAccessService";
 import type { ApplicationFee, ApplicationPayResult, StudentApplicationView } from "../../services/StudentAccessService";
@@ -50,6 +50,45 @@ const StepTitle = ({ n, title }: { n: number; title: string }) => (
   </h2>
 );
 
+const STEPS = ["Subjects", "Fee & declaration", "Pay", "Form & receipt"];
+
+/** Where the student is: the steps before the current one show a tick. */
+function Progress({ current }: { current: number }) {
+  return (
+    <ol aria-label="Steps" className="mt-4 grid grid-cols-4 gap-1">
+      {STEPS.map((label, i) => {
+        const n = i + 1;
+        const done = n < current;
+        const active = n === current;
+        return (
+          <li key={label} aria-current={active ? "step" : undefined} className="flex flex-col items-center gap-1 text-center">
+            <span
+              className={`flex size-7 items-center justify-center rounded-full text-xs font-semibold ${
+                done || active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+              } ${active ? "ring-2 ring-primary/30 ring-offset-2 ring-offset-background" : ""}`}
+            >
+              {done ? <Check className="size-4" aria-hidden="true" /> : n}
+            </span>
+            <span className={`text-[11px] leading-tight ${active ? "font-medium text-foreground" : "text-muted-foreground"}`}>{label}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Hands a downloaded PDF to the browser under this name. */
+function savePdf(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
  * An exam application link (A.T.K.T, re-exam or revaluation): the student picks the subjects, sees the fee, and pays
  * (or just applies when there is no fee). Coming back from the payment gateway, the API checks the payment itself.
@@ -62,7 +101,8 @@ export default function StudentExamApplication({ onEnded }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [declared, setDeclared] = useState(false);
+  const [downloading, setDownloading] = useState<"form" | "receipt" | null>(null);
   const started = useRef(false);
 
   const failed = useCallback(
@@ -78,6 +118,7 @@ export default function StudentExamApplication({ onEnded }: Props) {
     const draft = v.application?.status === "Draft" ? v.application.subjectIds : null;
     setSelection(draft ?? v.subjects.filter((s) => s.suggested && s.selectable).map((s) => s.subjectId));
     setFee(null);
+    setDeclared(false);
     setError(null);
   }, []);
 
@@ -170,22 +211,15 @@ export default function StudentExamApplication({ onEnded }: Props) {
     setChecking(false);
   };
 
-  const receipt = async () => {
-    setDownloading(true);
+  const download = async (part: "form" | "receipt") => {
+    setDownloading(part);
     try {
-      const { blob, fileName } = await StudentApplicationService.receipt();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const { blob, fileName } = await (part === "form" ? StudentApplicationService.form() : StudentApplicationService.receipt());
+      savePdf(blob, fileName);
     } catch (err) {
-      failed(err, "The receipt could not be downloaded. Try again.");
+      failed(err, part === "form" ? "The application form could not be downloaded. Try again." : "The receipt could not be downloaded. Try again.");
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
@@ -201,6 +235,7 @@ export default function StudentExamApplication({ onEnded }: Props) {
     );
 
   const app = view.application;
+  const step = paid ? 4 : selection.length === 0 ? 1 : declared ? 3 : 2;
   const statusLine =
     app?.status === "Assigned"
       ? "You are registered for this exam."
@@ -225,6 +260,8 @@ export default function StudentExamApplication({ onEnded }: Props) {
           <span className="whitespace-pre-line">{view.notes}</span>
         </p>
       )}
+
+      {!view.message && (paid || view.isOpen) && <Progress current={step} />}
 
       {paid && app ? (
         <section className="mt-4 rounded-2xl border bg-card p-4 shadow-sm">
@@ -260,9 +297,15 @@ export default function StudentExamApplication({ onEnded }: Props) {
             })}
           </ul>
           <p className="mt-4 text-sm">{statusLine}</p>
-          <Button size="lg" variant="outline" className="mt-4 h-11 w-full text-base" onClick={receipt} disabled={downloading}>
-            {downloading ? <Loader2 className="animate-spin" /> : <Download />} Download receipt
-          </Button>
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <Button size="lg" className="h-11 flex-1 text-base" onClick={() => void download("form")} disabled={downloading !== null}>
+              {downloading === "form" ? <Loader2 className="animate-spin" /> : <Download />} Application form
+            </Button>
+            <Button size="lg" variant="outline" className="h-11 flex-1 text-base" onClick={() => void download("receipt")} disabled={downloading !== null}>
+              {downloading === "receipt" ? <Loader2 className="animate-spin" /> : <Download />} Receipt
+            </Button>
+          </div>
+          {view.formNote && <p className="mt-3 text-xs text-muted-foreground">Print the application form and submit it with your previous marksheets if the college asks.</p>}
         </section>
       ) : view.message ? (
         <div className="mt-6 flex flex-col items-center gap-3 rounded-2xl border bg-card px-4 py-8 text-center">
@@ -293,7 +336,7 @@ export default function StudentExamApplication({ onEnded }: Props) {
           )}
 
           <section className="mt-5">
-            <StepTitle n={1} title="Choose subjects" />
+            <StepTitle n={1} title="Subjects" />
             {atMost !== null && <p className="mb-2 px-1 text-xs text-muted-foreground">At most {atMost} subjects</p>}
             <ul className="space-y-2">
               {view.subjects.map((s) => {
@@ -325,7 +368,7 @@ export default function StudentExamApplication({ onEnded }: Props) {
           </section>
 
           <section className="mt-6">
-            <StepTitle n={2} title="Fee" />
+            <StepTitle n={2} title="Fee & declaration" />
             <div className="rounded-xl border bg-card px-4 py-3 text-sm">
               {selection.length === 0 ? (
                 <p className="text-muted-foreground">Choose at least one subject</p>
@@ -352,14 +395,31 @@ export default function StudentExamApplication({ onEnded }: Props) {
                 </>
               )}
             </div>
+
+            <div className="mt-3 rounded-xl border bg-card px-4 py-3">
+              <p className="text-sm font-medium">Declaration</p>
+              <p className="mt-1 whitespace-pre-line text-sm text-muted-foreground">{view.declaration}</p>
+              <label className="mt-3 flex cursor-pointer items-start gap-3 border-t pt-3">
+                <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--primary)]" checked={declared} onChange={(e) => setDeclared(e.target.checked)} />
+                <span className="text-sm font-medium">I have read and accept this declaration.</span>
+              </label>
+            </div>
+            {view.formNote && (
+              <p className="mt-3 flex items-start gap-2 px-1 text-xs text-muted-foreground">
+                <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span className="whitespace-pre-line">Note: {view.formNote}</span>
+              </p>
+            )}
           </section>
 
           {!mismatch && (
-            <div className="mt-6">
-              <Button size="lg" className="h-12 w-full text-base" onClick={pay} disabled={paying || quoting || !fee || selection.length === 0}>
+            <section className="mt-6">
+              <StepTitle n={3} title="Pay" />
+              <Button size="lg" className="h-12 w-full text-base" onClick={pay} disabled={paying || quoting || !fee || selection.length === 0 || !declared}>
                 {paying && <Loader2 className="animate-spin" />} {paying ? "Please wait" : fee && fee.total > 0 ? `Pay ${rupee(fee.total)}` : "Apply"}
               </Button>
-            </div>
+              {!declared && selection.length > 0 && <p className="mt-2 px-1 text-xs text-muted-foreground">Accept the declaration above to continue.</p>}
+            </section>
           )}
         </>
       )}
