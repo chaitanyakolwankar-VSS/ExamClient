@@ -1,7 +1,16 @@
 import { useRef, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Download, Printer, X, CheckCircle, ShieldCheck } from "lucide-react";
-import { numberToWords, type StaffClaimResponse } from "../../../services/BillingService";
+import {
+  BillingService,
+  getAllRoleDefinitions,
+  parsePdfRules,
+  parseAdditionalDuties,
+  parseAdditionalDutySlots,
+  resolveRoleRateFromRules,
+  numberToWords,
+  type StaffClaimResponse,
+} from "../../../services/BillingService";
 
 interface Props {
   claim: StaffClaimResponse;
@@ -77,13 +86,92 @@ export default function BillingClaimPdfModal({ claim, collegeInfo, onClose }: Pr
   ) || 0;
   const ttTotal = calcTtSum > 0 ? calcTtSum : (claim.ttCount || 0) * (claim.ttRate || 4);
 
-  const computedGrandTotal = useMemo(() => {
-    if (claim.grandTotal && claim.grandTotal > 0) return claim.grandTotal;
-    if (isModerator) {
-      return paperTotal + travelTotal + capTotal + otherTotal;
+  const additionalDutyEntries = useMemo(() => {
+    const map = parseAdditionalDuties(claim.additionalDutiesJson);
+    const slotMap = parseAdditionalDutySlots(claim.additionalDutiesJson);
+    const sets = BillingService.getPriceSets(claim.collegeId);
+    const matchedSet =
+      sets.find((s) => s.id === claim.priceSetId) ||
+      sets.find((s) => s.isDefault) ||
+      sets[0];
+    const rules = parsePdfRules(matchedSet?.rulesJson);
+    const defs = getAllRoleDefinitions(rules);
+    const allKeys = Array.from(new Set([...Object.keys(map), ...Object.keys(slotMap)]));
+    const entries: Array<{
+      roleKey: string;
+      label: string;
+      unit: string;
+      pdfRef: string;
+      count: number;
+      rate: number;
+      total: number;
+    }> = [];
+
+    for (const roleKey of allKeys) {
+      const def = defs.find((d) => d.key === roleKey);
+      const slots = slotMap[roleKey];
+      if (slots && slots.length > 0) {
+        for (const slot of slots) {
+          const cnt = Number(slot.count) || 0;
+          if (cnt <= 0) continue;
+          const slotCurr = slot.curriculum || claim.curriculumType || "Non-NEP";
+          const slotLvl = slot.level || claim.programLevel || "UG";
+          const slotHrs = slot.hours || claim.examHours || "3h";
+          const rate = resolveRoleRateFromRules(rules, roleKey, {
+            curriculumType: slotCurr,
+            programLevel: slotLvl,
+            examHours: slotHrs,
+            creditTier: claim.creditTier || "over2",
+            isExternal: claim.isExternal,
+          });
+          entries.push({
+            roleKey,
+            label: def?.label || roleKey,
+            unit: def?.unit || "day",
+            pdfRef: `${slotCurr} · ${slotLvl} · ${slotHrs}`,
+            count: cnt,
+            rate,
+            total: cnt * rate,
+          });
+        }
+      } else {
+        const count = Number(map[roleKey]) || 0;
+        if (count <= 0) continue;
+        const rate = resolveRoleRateFromRules(rules, roleKey, {
+          curriculumType: claim.curriculumType || "Non-NEP",
+          programLevel: claim.programLevel || "UG",
+          examHours: claim.examHours || "3h",
+          creditTier: claim.creditTier || "over2",
+          isExternal: claim.isExternal,
+        });
+        entries.push({
+          roleKey,
+          label: def?.label || roleKey,
+          unit: def?.unit || "day",
+          pdfRef: "",
+          count,
+          rate,
+          total: count * rate,
+        });
+      }
     }
-    return srTotal + jrTotal + paperTotal + twTotal + owpTotal + oralTotal + projectOralTotal + meTotal + ttTotal + otherTotal;
-  }, [claim.grandTotal, isModerator, paperTotal, travelTotal, capTotal, otherTotal, srTotal, jrTotal, twTotal, owpTotal, oralTotal, projectOralTotal, meTotal, ttTotal]);
+    return entries;
+  }, [claim]);
+
+  const additionalDutiesTotal = useMemo(
+    () => additionalDutyEntries.reduce((s, e) => s + e.total, 0),
+    [additionalDutyEntries]
+  );
+
+  const computedGrandTotal = useMemo(() => {
+    const rowSum = isModerator
+      ? paperTotal + travelTotal + capTotal + additionalDutiesTotal + otherTotal
+      : srTotal + jrTotal + paperTotal + twTotal + owpTotal + oralTotal + projectOralTotal + meTotal + ttTotal + additionalDutiesTotal + otherTotal;
+    if (claim.status === "APPROVED" && claim.grandTotal && claim.grandTotal > 0 && Math.abs(claim.grandTotal - rowSum) <= 1) {
+      return claim.grandTotal;
+    }
+    return rowSum > 0 ? rowSum : (claim.grandTotal || 0);
+  }, [claim.status, claim.grandTotal, isModerator, paperTotal, travelTotal, capTotal, additionalDutiesTotal, otherTotal, srTotal, jrTotal, twTotal, owpTotal, oralTotal, projectOralTotal, meTotal, ttTotal]);
 
   const computedAmountInWords = useMemo(() => {
     if (claim.amountInWords && claim.amountInWords.trim() && (claim.grandTotal || 0) > 0) {
@@ -277,6 +365,29 @@ export default function BillingClaimPdfModal({ claim, collegeInfo, onClose }: Pr
         </tr>
       );
     }
+
+    // 9. Additional & Non-Teaching Duties
+    additionalDutyEntries.forEach((entry, idx) => {
+      rows.push(
+        <tr key={`add-${entry.roleKey}-${idx}`}>
+          <td className="border border-black px-2 py-1 text-center font-bold">{sr++}</td>
+          <td className="border border-black px-2 py-1">
+            <b>{entry.label}</b>
+            {entry.pdfRef && (
+              <span className="block text-[11px] text-gray-700">
+                {entry.pdfRef}
+              </span>
+            )}
+          </td>
+          <td className="border border-black px-2 py-1 text-center">
+            ₹{entry.rate} × {entry.count} {entry.unit}(s)
+          </td>
+          <td className="border border-black px-2 py-1 text-right font-bold">
+            {entry.total.toFixed(2)}
+          </td>
+        </tr>
+      );
+    });
 
     if (rows.length === 0 && computedGrandTotal > 0) {
       rows.push(
@@ -838,6 +949,29 @@ export default function BillingClaimPdfModal({ claim, collegeInfo, onClose }: Pr
         </tr>
       );
     }
+
+    // 9. Additional & Non-Teaching Duties
+    additionalDutyEntries.forEach((entry, idx) => {
+      rows.push(
+        <tr key={`add-${entry.roleKey}-${idx}`}>
+          <td className="border border-black px-2 py-1 text-center font-bold">{sr++}</td>
+          <td className="border border-black px-2 py-1">
+            <b>{entry.label}</b>
+            {entry.pdfRef && (
+              <span className="block text-[11px] text-gray-700">
+                {entry.pdfRef}
+              </span>
+            )}
+          </td>
+          <td className="border border-black px-2 py-1 text-center">
+            ₹{entry.rate} × {entry.count} {entry.unit}(s)
+          </td>
+          <td className="border border-black px-2 py-1 text-right font-bold">
+            {entry.total.toFixed(2)}
+          </td>
+        </tr>
+      );
+    });
 
     if (rows.length === 0 && computedGrandTotal > 0) {
       rows.push(

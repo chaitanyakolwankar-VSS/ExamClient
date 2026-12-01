@@ -516,6 +516,9 @@ function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): strin
           </tr>
         </thead>
         <tbody>
+          ${
+            bill.seniorSupDays > 0 || !bill.additionalDutyItems || bill.additionalDutyItems.length === 0
+              ? `
           <!-- 1. Senior Supervision -->
           <tr>
             <td class="text-center font-bold">${sr++}</td>
@@ -529,8 +532,13 @@ function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): strin
             <td class="text-right font-bold">
               ${bill.seniorSupTotal > 0 ? bill.seniorSupTotal.toFixed(2) : "-"}
             </td>
-          </tr>
+          </tr>`
+              : ""
+          }
 
+          ${
+            bill.juniorSupDays > 0 || !bill.additionalDutyItems || bill.additionalDutyItems.length === 0
+              ? `
           <!-- 2. Junior Supervision -->
           <tr>
             <td class="text-center font-bold">${sr++}</td>
@@ -544,7 +552,21 @@ function renderStaffBillSheet(bill: StaffBill, college: CollegePrintInfo): strin
             <td class="text-right font-bold">
               ${bill.juniorSupTotal > 0 ? bill.juniorSupTotal.toFixed(2) : "-"}
             </td>
-          </tr>
+          </tr>`
+              : ""
+          }
+
+          ${(bill.additionalDutyItems || [])
+            .map(
+              (ad) => `
+          <tr>
+            <td class="text-center font-bold">${sr++}</td>
+            <td><b>${escapeHtml(ad.description)}</b></td>
+            <td class="text-center">₹${ad.rate} × ${ad.days}</td>
+            <td class="text-right font-bold">${ad.total.toFixed(2)}</td>
+          </tr>`
+            )
+            .join("")}
 
           <!-- 3. Assessment of Theory Papers -->
           ${
