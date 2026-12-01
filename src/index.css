@@ -980,3 +980,25 @@ span.flatpickr-weekday,
   --primary: var(--color-brand-400);
   --primary-foreground: #0b1020;
 }
+
+/* Full-screen backdrop of the billing windows (Billing claim review / PDF), like the SweetAlert one */
+.swal-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background-color: rgba(15, 23, 42, 0.75);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  overflow-y: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 1rem;
+  box-sizing: border-box;
+}
+@media (min-width: 640px) {
+  .swal-modal-overlay {
+    padding: 1.5rem;
+    padding-top: 2rem;
+  }
+}

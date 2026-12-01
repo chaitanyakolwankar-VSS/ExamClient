@@ -189,9 +189,8 @@ export function MiniChoice<T extends string>({ value, options, onChange, label }
           role="radio"
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-brand-500/50 focus-visible:outline-hidden ${
-            value === o.value ? "bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-white" : "text-gray-500 hover:text-gray-700 dark:text-gray-400"
-          }`}
+          className={`whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-brand-500/50 focus-visible:outline-hidden ${value === o.value ? "bg-white text-gray-900 shadow-sm dark:bg-gray-800 dark:text-white" : "text-gray-500 hover:text-gray-700 dark:text-gray-400"
+            }`}
         >
           {o.label}
         </button>
@@ -201,6 +200,22 @@ export function MiniChoice<T extends string>({ value, options, onChange, label }
 }
 
 /** Table classes shared by the staff tables, so both screens look alike. */
+/** A button for an add-on (Fill automatically, Duty sheet): brand-tinted, so it is easy to find next to the usual outlined buttons. */
+export function FeatureButton({ icon, children, onClick, disabled, title }: { icon: React.ReactNode; children: React.ReactNode; onClick: () => void; disabled?: boolean; title?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className="inline-flex items-center gap-2 rounded-lg bg-brand-50 px-4 py-3 text-sm font-medium text-brand-700 ring-1 ring-brand-200 transition ring-inset hover:bg-brand-100 focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 dark:bg-brand-500/15 dark:text-brand-300 dark:ring-brand-500/30 dark:hover:bg-brand-500/25"
+    >
+      <span className="flex items-center">{icon}</span>
+      {children}
+    </button>
+  );
+}
+
 export const tableHead = "sticky top-0 z-10 border-b border-gray-200 bg-gray-50 px-4 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400";
 export const tableCell = "border-b border-gray-100 px-4 py-2 align-middle dark:border-gray-800";
 export const rowSelectClass =

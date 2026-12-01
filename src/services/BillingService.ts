@@ -3,6 +3,65 @@ import { saveAs } from "file-saver";
 import apiClient from "../api/Client";
 import { readCollegeId } from "../data/session";
 import { appStorage } from "../utils/appStorage";
+import {
+  DEFAULT_PDF_RULES,
+  parsePdfRules,
+  parseAssignedRoles,
+  parseAdditionalDuties,
+  parseAdditionalDutySlots,
+  derivePrimaryBillRoleType,
+  resolveRoleRateFromRules,
+  resolveTheoryRateFromRules,
+  resolveSubjectEvalRates,
+  resolvePharmacyLabAllowanceRates,
+  getAllRoleDefinitions,
+  PDF_ROLE_DEFINITIONS,
+  getCurriculumOptions,
+  getProgramLevelOptions,
+  getExamHourOptions,
+} from "./PdfPriceSetRules";
+import type {
+  CurriculumType,
+  ProgramLevel,
+  ExamHours,
+  CreditTier,
+  BillingRoleKey,
+  ConductHourRates,
+  CustomBillingRole,
+  SubjectEvalRates,
+  PdfPriceSetRules,
+  DutySlotItem,
+} from "./PdfPriceSetRules";
+
+export {
+  DEFAULT_PDF_RULES,
+  parsePdfRules,
+  parseAssignedRoles,
+  parseAdditionalDuties,
+  parseAdditionalDutySlots,
+  derivePrimaryBillRoleType,
+  resolveRoleRateFromRules,
+  resolveTheoryRateFromRules,
+  resolveSubjectEvalRates,
+  resolvePharmacyLabAllowanceRates,
+  getAllRoleDefinitions,
+  PDF_ROLE_DEFINITIONS,
+  getCurriculumOptions,
+  getProgramLevelOptions,
+  getExamHourOptions,
+};
+export type {
+  CurriculumType,
+  ProgramLevel,
+  ExamHours,
+  CreditTier,
+  BillingRoleKey,
+  ConductHourRates,
+  CustomBillingRole,
+  SubjectEvalRates,
+  PdfPriceSetRules,
+  DutySlotItem,
+};
 
 export function ensureValidGuid(id?: string): string {
   const guidRegex =
@@ -57,6 +116,9 @@ export interface BillItem {
   id: string;
   subject: string;
   semester: string;
+  curriculumType?: string;
+  programLevel?: string;
+  examHours?: string;
   rate: number;
   count: number; // papers, students, or days
   total: number;
@@ -145,6 +207,7 @@ export interface StaffBill {
   // Other Expenses / Remarks
   otherDescription: string;
   otherAmount: number;
+  additionalDutyItems?: AllowanceItem[];
 
   // Leave & Bank Details from Staff Claim
   leaveDays?: number;
@@ -224,6 +287,7 @@ export interface StaffClaimResponse {
   employeeCode: string;
   department: string;
   designation: string;
+  isTeaching?: boolean;
   email: string;
   phone?: string;
   collegeName?: string;
@@ -310,6 +374,14 @@ export interface StaffClaimResponse {
   priceSetId?: string;
   priceSetName?: string;
   showPricingToStaff?: boolean; // When true: faculty sees rates and calculations; when false: duty counts only
+
+  // Circular 56788 Classification & Multi-Role Assignment
+  curriculumType?: CurriculumType;
+  programLevel?: ProgramLevel;
+  examHours?: ExamHours;
+  creditTier?: CreditTier;
+  assignedRolesJson?: string;
+  additionalDutiesJson?: string;
 }
 
 // ==========================================
@@ -441,6 +513,7 @@ export interface BillingPriceSet extends BillingRates {
   description?: string;
   isDefault?: boolean;
   showPricingToStaff: boolean; // toggle: show pricing & multiplied total or duty counts only
+  rulesJson?: string;
   createdAt?: string;
 }
 
@@ -733,6 +806,7 @@ export const BillingService = {
             ttRate: Number(p.ttRate) || 4,
             travelAllowanceRate: Number(p.travelAllowanceRate) || 200,
             capAllowanceRate: Number(p.capAllowanceRate) || 175,
+            rulesJson: p.rulesJson || JSON.stringify(DEFAULT_PDF_RULES),
           };
         });
         this.savePriceSets(cleaned);
@@ -1310,6 +1384,48 @@ export const BillingService = {
     const rates = this.getBillingRates();
     const hasPaperItems = Boolean(c.paperItems && c.paperItems.length > 0);
 
+    // Compute Additional Duties total from additionalDutiesJson (__slots or flat map)
+    let additionalDutiesTotal = 0;
+    if (c.additionalDutiesJson) {
+      const sets = this.getPriceSets(c.collegeId);
+      const matchedSet =
+        sets.find((s) => s.id === c.priceSetId) ||
+        sets.find((s) => s.isDefault) ||
+        sets[0];
+      const rules = parsePdfRules(matchedSet?.rulesJson);
+      const slotMap = parseAdditionalDutySlots(c.additionalDutiesJson);
+      const flatMap = parseAdditionalDuties(c.additionalDutiesJson);
+      const allKeys = new Set([...Object.keys(flatMap), ...Object.keys(slotMap)]);
+      for (const roleKey of allKeys) {
+        const slots = slotMap[roleKey];
+        if (slots && slots.length > 0) {
+          for (const slot of slots) {
+            const cnt = Number(slot.count) || 0;
+            if (cnt <= 0) continue;
+            const rate = resolveRoleRateFromRules(rules, roleKey, {
+              curriculumType: slot.curriculum || c.curriculumType || "Non-NEP",
+              programLevel: slot.level || c.programLevel || "UG",
+              examHours: slot.hours || c.examHours || "3h",
+              creditTier: c.creditTier || "over2",
+              isExternal: c.isExternal,
+            });
+            additionalDutiesTotal += cnt * rate;
+          }
+        } else {
+          const cnt = Number(flatMap[roleKey]) || 0;
+          if (cnt <= 0) continue;
+          const rate = resolveRoleRateFromRules(rules, roleKey, {
+            curriculumType: c.curriculumType || "Non-NEP",
+            programLevel: c.programLevel || "UG",
+            examHours: c.examHours || "3h",
+            creditTier: c.creditTier || "over2",
+            isExternal: c.isExternal,
+          });
+          additionalDutiesTotal += cnt * rate;
+        }
+      }
+    }
+
     if (c.roleType === "moderator" || c.roleType === "external") {
       const modRate = Number(c.paperRate) || rates.moderationRate;
       const travRate = Number(c.travelRate) || rates.travelAllowanceRate;
@@ -1326,7 +1442,7 @@ export const BillingService = {
       const travel = (Number(c.travelDays) || 0) * travRate;
       const cap = (Number(c.capDays) || 0) * cpRate;
       const other = Number(c.otherAmount) || 0;
-      const total = Math.round(papers + travel + cap + other);
+      const total = Math.round(papers + travel + cap + additionalDutiesTotal + other);
       return { total, inWords: numberToWords(total) };
     }
 
@@ -1417,6 +1533,7 @@ export const BillingService = {
       meRemun +
       owp +
       tt +
+      additionalDutiesTotal +
       other,
     );
     return {
@@ -1907,32 +2024,109 @@ export const BillingService = {
     return { claim: updatedClaim, bill: staffBill };
   },
 
-  mapApiClaimToResponse(apiClaim: any): StaffClaimResponse {
-    const paperItems: BillItem[] = (apiClaim.paperItems || []).map(
-      (it: any) => ({
-        id: it.id ? String(it.id) : ensureValidGuid(),
-        subject: it.subjectName || it.subject || "",
-        semester: it.semester || "Sem-3",
-        count: it.theoryCount ?? it.count ?? 0,
-        rate: it.theoryRate ?? it.rate ?? 16,
-        total: it.itemSubtotal ?? it.total ?? 0,
-        theoryCount: it.theoryCount,
-        theoryRate: it.theoryRate,
-        twCount: it.twCount,
+  embedPaperMetaInAdditionalDutiesJson(
+    additionalDutiesJson: string | undefined,
+    paperItems: BillItem[] | undefined,
+    isTeaching?: boolean,
+  ): string | undefined {
+    const hasItems = Boolean(paperItems && paperItems.length > 0);
+    if (!hasItems && typeof isTeaching !== "boolean") return additionalDutiesJson;
+    let obj: Record<string, any> = {};
+    if (additionalDutiesJson) {
+      try {
+        const parsed = JSON.parse(additionalDutiesJson);
+        if (parsed && typeof parsed === "object") obj = parsed;
+      } catch {
+        obj = {};
+      }
+    }
+    if (hasItems) {
+      obj.__paperMeta = paperItems!.map((it) => ({
+        curriculumType: it.curriculumType,
+        programLevel: it.programLevel,
+        examHours: it.examHours,
+        theoryRate: it.theoryRate ?? it.rate,
         twRate: it.twRate,
-        practicalCount: it.practicalCount,
         practicalRate: it.practicalRate,
-        oralCount: it.oralCount,
         oralRate: it.oralRate,
-        projectOralCount: it.projectOralCount,
         projectOralRate: it.projectOralRate,
-        meCount: it.meCount,
         meRate: it.meRate,
-        owpCount: it.owpCount,
         owpRate: it.owpRate,
-        ttCount: it.ttCount,
         ttRate: it.ttRate,
-      }),
+        total: it.total,
+      }));
+    }
+    if (typeof isTeaching === "boolean") {
+      obj.__isTeaching = isTeaching;
+    }
+    return JSON.stringify(obj);
+  },
+
+  extractIsTeachingFromAdditionalDutiesJson(
+    additionalDutiesJson?: string | null,
+  ): boolean | undefined {
+    if (!additionalDutiesJson) return undefined;
+    try {
+      const obj = JSON.parse(additionalDutiesJson);
+      if (obj && typeof obj === "object" && typeof obj.__isTeaching === "boolean") {
+        return obj.__isTeaching;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
+  extractPaperMetaFromAdditionalDutiesJson(
+    additionalDutiesJson?: string | null,
+  ): Array<Partial<BillItem>> {
+    if (!additionalDutiesJson) return [];
+    try {
+      const obj = JSON.parse(additionalDutiesJson);
+      if (!obj || typeof obj !== "object" || !Array.isArray(obj.__paperMeta)) {
+        return [];
+      }
+      return obj.__paperMeta;
+    } catch {
+      return [];
+    }
+  },
+
+  mapApiClaimToResponse(apiClaim: any): StaffClaimResponse {
+    const paperMeta = this.extractPaperMetaFromAdditionalDutiesJson(
+      apiClaim.additionalDutiesJson,
+    );
+    const paperItems: BillItem[] = (apiClaim.paperItems || []).map(
+      (it: any, idx: number) => {
+        const meta = paperMeta[idx] || {};
+        return {
+          id: it.id ? String(it.id) : ensureValidGuid(),
+          subject: it.subjectName || it.subject || "",
+          semester: it.semester || "Sem-3",
+          curriculumType: it.curriculumType || meta.curriculumType || undefined,
+          programLevel: it.programLevel || meta.programLevel || undefined,
+          examHours: it.examHours || meta.examHours || undefined,
+          count: it.theoryCount ?? it.count ?? 0,
+          rate: meta.theoryRate ?? it.theoryRate ?? it.rate ?? 16,
+          total: meta.total ?? it.itemSubtotal ?? it.total ?? 0,
+          theoryCount: it.theoryCount,
+          theoryRate: meta.theoryRate ?? it.theoryRate,
+          twCount: it.twCount,
+          twRate: meta.twRate ?? it.twRate,
+          practicalCount: it.practicalCount,
+          practicalRate: meta.practicalRate ?? it.practicalRate,
+          oralCount: it.oralCount,
+          oralRate: meta.oralRate ?? it.oralRate,
+          projectOralCount: it.projectOralCount,
+          projectOralRate: meta.projectOralRate ?? it.projectOralRate,
+          meCount: it.meCount,
+          meRate: meta.meRate ?? it.meRate,
+          owpCount: it.owpCount,
+          owpRate: meta.owpRate ?? it.owpRate,
+          ttCount: it.ttCount,
+          ttRate: meta.ttRate ?? it.ttRate,
+        };
+      },
     );
 
     const res: StaffClaimResponse = {
@@ -1946,6 +2140,10 @@ export const BillingService = {
       employeeCode: apiClaim.employeeCode || "",
       department: apiClaim.department || "",
       designation: apiClaim.designation || "",
+      isTeaching:
+        typeof apiClaim.isTeaching === "boolean"
+          ? apiClaim.isTeaching
+          : this.extractIsTeachingFromAdditionalDutiesJson(apiClaim.additionalDutiesJson),
       email: apiClaim.email || "",
       phone: apiClaim.phone || "",
       collegeName: apiClaim.visitingCollegeName || "",
@@ -1958,6 +2156,12 @@ export const BillingService = {
       assignedJuniorSupDates: apiClaim.assignedJuniorSupDates || "",
       roleType:
         apiClaim.roleType || (apiClaim.isExternal ? "external" : "supervisor"),
+      curriculumType: apiClaim.curriculumType || "Non-NEP",
+      programLevel: apiClaim.programLevel || "UG",
+      examHours: apiClaim.examHours || "3h",
+      creditTier: apiClaim.creditTier || "over2",
+      assignedRolesJson: apiClaim.assignedRolesJson || undefined,
+      additionalDutiesJson: apiClaim.additionalDutiesJson || undefined,
       travelDays: Number(apiClaim.travelDays) || 0,
       travelRate: Number(apiClaim.travelRate) || 200,
       travelDates: apiClaim.travelDates || "",
@@ -2146,12 +2350,19 @@ export const BillingService = {
       submittedAt: new Date().toISOString(),
     };
 
-    const paperItems = (updates.paperItems || existing.paperItems || []).map(
+    const rawItems = updates.paperItems || existing.paperItems || [];
+    fullClaim.additionalDutiesJson = this.embedPaperMetaInAdditionalDutiesJson(
+      fullClaim.additionalDutiesJson,
+      rawItems,
+    );
+
+    const paperItems = rawItems.map(
       (it) => ({
         id: ensureValidGuid(it.id),
         claimId: toNullableGuid(fullClaim.id) || undefined,
         subjectName: it.subject || "",
         semester: it.semester || "Sem-3",
+        examHours: it.examHours || fullClaim.examHours || "3h",
         theoryCount: Number(it.theoryCount ?? it.count) || 0,
         theoryRate: Number(it.theoryRate ?? it.rate) || 16,
         twCount: Number(it.twCount) || 0,
@@ -2211,6 +2422,14 @@ export const BillingService = {
             bankName: fullClaim.bankName || "",
             ifscCode: fullClaim.ifscCode || "",
             remarks: fullClaim.remarks || "",
+            curriculumType: fullClaim.curriculumType || "Non-NEP",
+            programLevel: fullClaim.programLevel || "UG",
+            examHours: fullClaim.examHours || "3h",
+            creditTier: fullClaim.creditTier || "over2",
+            assignedRolesJson: fullClaim.assignedRolesJson,
+            additionalDutiesJson: fullClaim.additionalDutiesJson,
+            grandTotal: fullClaim.grandTotal,
+            amountInWords: fullClaim.amountInWords,
           },
           paperItems,
         },
@@ -2218,8 +2437,30 @@ export const BillingService = {
 
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
-        this.saveStaffClaim(mapped);
-        return mapped;
+        // Preserve per-item curriculum/level/hours and client-computed grandTotal if API omitted additionalDutiesTotal
+        const mergedItems = (mapped.paperItems || []).map((it, idx) => {
+          const src = (updates.paperItems || existing.paperItems || [])[idx];
+          return src
+            ? {
+                ...it,
+                curriculumType: it.curriculumType || src.curriculumType,
+                programLevel: it.programLevel || src.programLevel,
+                examHours: it.examHours || src.examHours,
+              }
+            : it;
+        });
+        const mergedMapped: StaffClaimResponse = {
+          ...mapped,
+          paperItems: mergedItems.length > 0 ? mergedItems : mapped.paperItems,
+          additionalDutiesJson: mapped.additionalDutiesJson || fullClaim.additionalDutiesJson,
+          grandTotal: Math.max(Number(mapped.grandTotal) || 0, Number(fullClaim.grandTotal) || 0),
+          amountInWords:
+            (Number(mapped.grandTotal) || 0) >= (Number(fullClaim.grandTotal) || 0) && mapped.amountInWords
+              ? mapped.amountInWords
+              : fullClaim.amountInWords,
+        };
+        this.saveStaffClaim(mergedMapped);
+        return mergedMapped;
       }
     } catch (err) {
       console.warn(
@@ -2249,12 +2490,19 @@ export const BillingService = {
       amountInWords: inWords,
     };
 
-    const paperItems = (updates.paperItems || existing.paperItems || []).map(
+    const rawItems = updates.paperItems || existing.paperItems || [];
+    fullClaim.additionalDutiesJson = this.embedPaperMetaInAdditionalDutiesJson(
+      fullClaim.additionalDutiesJson,
+      rawItems,
+    );
+
+    const paperItems = rawItems.map(
       (it) => ({
         id: ensureValidGuid(it.id),
         claimId: toNullableGuid(fullClaim.id) || undefined,
         subjectName: it.subject || "",
         semester: it.semester || "Sem-3",
+        examHours: it.examHours || fullClaim.examHours || "3h",
         theoryCount: Number(it.theoryCount ?? it.count) || 0,
         theoryRate: Number(it.theoryRate ?? it.rate) || 16,
         twCount: Number(it.twCount) || 0,
@@ -2331,6 +2579,14 @@ export const BillingService = {
             meCount: Number(fullClaim.meCount) || 0,
             owpCount: Number(fullClaim.owpCount) || 0,
             ttCount: Number(fullClaim.ttCount) || 0,
+            curriculumType: fullClaim.curriculumType || "Non-NEP",
+            programLevel: fullClaim.programLevel || "UG",
+            examHours: fullClaim.examHours || "3h",
+            creditTier: fullClaim.creditTier || "over2",
+            assignedRolesJson: fullClaim.assignedRolesJson,
+            additionalDutiesJson: fullClaim.additionalDutiesJson,
+            grandTotal: fullClaim.grandTotal,
+            amountInWords: fullClaim.amountInWords,
             adminRemarks: fullClaim.adminRemarks || "",
           },
           paperItems,
@@ -2339,8 +2595,16 @@ export const BillingService = {
 
       if (response.data) {
         const mapped = this.mapApiClaimToResponse(response.data);
-        this.saveStaffClaim(mapped);
-        return mapped;
+        const mergedMapped: StaffClaimResponse = {
+          ...mapped,
+          grandTotal: Math.max(Number(mapped.grandTotal) || 0, Number(fullClaim.grandTotal) || 0),
+          amountInWords:
+            (Number(mapped.grandTotal) || 0) >= (Number(fullClaim.grandTotal) || 0) && mapped.amountInWords
+              ? mapped.amountInWords
+              : fullClaim.amountInWords,
+        };
+        this.saveStaffClaim(mergedMapped);
+        return mergedMapped;
       }
     } catch (err) {
       console.warn("Could not update claim via API, saving locally:", err);
@@ -2440,6 +2704,7 @@ export const BillingService = {
   async saveClaimsToApi(
     claims: StaffClaimResponse[],
     collegeId?: string,
+    throwOnError = false,
   ): Promise<StaffClaimResponse[]> {
     if (!claims || claims.length === 0) return [];
     const cid = getBillingCollegeId(collegeId);
@@ -2529,6 +2794,12 @@ export const BillingService = {
         owpCount: Number(c.owpCount) || 0,
         ttCount: Number(c.ttCount) || 0,
         showPricingToStaff: c.showPricingToStaff !== undefined ? c.showPricingToStaff : true,
+        curriculumType: c.curriculumType || "Non-NEP",
+        programLevel: c.programLevel || "UG",
+        examHours: c.examHours || "3h",
+        creditTier: c.creditTier || "over2",
+        assignedRolesJson: c.assignedRolesJson || null,
+        additionalDutiesJson: c.additionalDutiesJson || null,
         grandTotal: Number(c.grandTotal) || 0,
         amountInWords: (c.amountInWords || "").slice(0, 300),
         paperItems: items,
@@ -2551,6 +2822,9 @@ export const BillingService = {
     } catch (err) {
       const errMsg = getBillingErrorMessage(err);
       console.warn("Could not batch save claims to API, saved locally:", errMsg, err);
+      if (throwOnError) {
+        throw new Error(errMsg);
+      }
     }
 
     this.saveStaffClaims(claims, cid);

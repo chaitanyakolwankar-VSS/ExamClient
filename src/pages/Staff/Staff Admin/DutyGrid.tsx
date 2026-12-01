@@ -37,20 +37,31 @@ interface Props {
 const PILL = {
   duty: "bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300",
   lead: "bg-warning-50 text-warning-700 ring-1 ring-inset ring-warning-200 dark:bg-warning-500/15 dark:text-orange-300 dark:ring-warning-500/30",
+  squad: "bg-success-50 text-success-700 ring-1 ring-inset ring-success-200 dark:bg-success-500/15 dark:text-success-300 dark:ring-success-500/30",
+  understudy: "bg-blue-light-50 text-blue-light-700 ring-1 ring-inset ring-blue-light-200 dark:bg-blue-light-500/15 dark:text-blue-light-300 dark:ring-blue-light-500/30",
   other: "bg-gray-100 text-gray-700 dark:bg-white/[0.08] dark:text-gray-300",
 };
 
-const pillClass = (c: Cell, roles: string[]) => (c.kind === "other" ? PILL.other : rolePrefix(c.role, roles) ? PILL.lead : PILL.duty);
+/** The keys that set a duty's role, matched against the role names. */
+const ROLE_KEYS: Record<string, RegExp> = { c: /chief/i, s: /senior/i, i: /inspection/i, j: /junior/i, u: /understudy/i };
+
+const pillClass = (c: Cell) => {
+  if (c.kind === "other") return PILL.other;
+  const prefix = rolePrefix(c.role);
+  return prefix === "IS" ? PILL.squad : prefix === "US" ? PILL.understudy : prefix ? PILL.lead : PILL.duty;
+};
 
 const NAME_COL = "w-60 min-w-60 max-w-60";
-const DAY_COL = "w-[3.25rem] min-w-[3.25rem]";
 const DUTIES_COL = "w-14 min-w-14";
+// The day columns share the whole width of the card, never narrower than DAY_MIN (the grid scrolls sideways instead).
+const NAME_REM = 15;
+const DUTIES_REM = 3.5;
+const DAY_MIN_REM = 3.75;
 
 interface RowProps {
   person: Staff;
   row: Record<string, Cell> | undefined;
   days: DutyDay[];
-  roles: string[];
   /** The date of this row's active cell, when the active cell is in this row. */
   activeDate: string | null;
   /** True for the row that holds the tab stop when no cell is active yet. */
@@ -58,7 +69,7 @@ interface RowProps {
 }
 
 /** One person's line: only repainted when their own cells or the active cell change. */
-const GridRow = memo(function GridRow({ person, row, days, roles, activeDate, entry }: RowProps) {
+const GridRow = memo(function GridRow({ person, row, days, activeDate, entry }: RowProps) {
   let sessions = 0;
   for (const c of Object.values(row ?? {})) sessions += sessionCount(c);
   return (
@@ -82,11 +93,10 @@ const GridRow = memo(function GridRow({ person, row, days, roles, activeDate, en
             tabIndex={active || (entry && activeDate === null && i === 0) ? 0 : -1}
             title={c ? `${person.name}: ${cellWords(c)}` : undefined}
             aria-label={`${person.name}, ${dayLabel(d.date)}: ${c ? cellWords(c) : "no duty"}`}
-            className={`${DAY_COL} cursor-pointer border-b border-gray-100 p-0 text-center align-middle focus:outline-hidden dark:border-gray-800 ${
-              active ? "bg-brand-50/70 ring-2 ring-inset ring-brand-500 dark:bg-brand-500/10" : "hover:bg-gray-50 dark:hover:bg-white/[0.03]"
-            }`}
+            className={`cursor-pointer border-b border-gray-100 p-0 text-center align-middle focus:outline-hidden dark:border-gray-800 ${active ? "bg-brand-50/70 ring-2 ring-inset ring-brand-500 dark:bg-brand-500/10" : "hover:bg-gray-50 dark:hover:bg-white/[0.03]"
+              }`}
           >
-            {c && <span className={`inline-block max-w-full whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-semibold leading-none ${pillClass(c, roles)}`}>{cellCode(c, roles)}</span>}
+            {c && <span className={`inline-block max-w-full whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-semibold leading-none ${pillClass(c)}`}>{cellCode(c)}</span>}
           </td>
         );
       })}
@@ -233,8 +243,8 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
       handled();
       edit((c) => setOther(c, staffId, date, cells[staffId]?.[date]?.note ?? ""));
       open(td);
-    } else if (key === "c" || key === "s" || key === "j") {
-      const role = roles[key === "c" ? 0 : key === "s" ? 1 : 2];
+    } else if (key in ROLE_KEYS) {
+      const role = roles.find((r) => ROLE_KEYS[key].test(r));
       if (role && cells[staffId]?.[date]?.kind === "duty") {
         handled();
         edit((c) => setRole(c, staffId, date, role));
@@ -259,7 +269,21 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
         style={{ scrollPaddingLeft: "15.5rem", scrollPaddingTop: "4.5rem", scrollPaddingBottom: "2.5rem", scrollPaddingRight: "4rem" }}
         className="max-h-[70vh] overflow-auto"
       >
-        <table className="w-max border-separate border-spacing-0 text-sm" aria-label="Duty chart">
+        <table
+          className="table-fixed border-separate border-spacing-0 text-sm"
+          style={{
+            width: "100%",
+            minWidth: `${NAME_REM + DUTIES_REM + days.length * DAY_MIN_REM}rem`,
+          }}
+          aria-label="Duty chart"
+        >
+          <colgroup>
+            <col style={{ width: `${NAME_REM}rem` }} />
+            {days.map((d) => (
+              <col key={d.date} />
+            ))}
+            <col style={{ width: `${DUTIES_REM}rem` }} />
+          </colgroup>
           <thead>
             <tr>
               <th scope="col" className={`sticky left-0 top-0 z-30 ${NAME_COL} border-b border-r border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400`}>
@@ -270,7 +294,7 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
                   key={d.date}
                   scope="col"
                   title={`${d.weekday} ${fullDate(d.date)}\nMorning: ${d.morning ?? "no time set"}\nAfternoon: ${d.afternoon ?? "no time set"}${d.papers ? `\n${d.papers} ${d.papers === 1 ? "paper" : "papers"}` : ""}`}
-                  className={`sticky top-0 z-20 ${DAY_COL} border-b border-gray-200 bg-gray-50 px-0 py-0 text-center font-normal dark:border-gray-800 dark:bg-gray-900`}
+                  className={`sticky top-0 z-20 border-b border-gray-200 bg-gray-50 px-0 py-0 text-center font-normal dark:border-gray-800 dark:bg-gray-900`}
                 >
                   <button
                     type="button"
@@ -291,7 +315,7 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
           </thead>
           <tbody>
             {groups.map((g) => (
-              <GroupRows key={g.title} title={g.title} people={g.people} days={days} cells={cells} roles={roles} active={active} firstId={rowIds[0]} />
+              <GroupRows key={g.title} title={g.title} people={g.people} days={days} cells={cells} active={active} firstId={rowIds[0]} />
             ))}
           </tbody>
           <tfoot>
@@ -305,7 +329,7 @@ export default function DutyGrid({ days, staff, cells, ctx, onlyDuty, edit, undo
                   <td
                     key={d.date}
                     title={`${dayLabel(d.date)}: ${t?.morning ?? 0} in the morning, ${t?.afternoon ?? 0} in the afternoon`}
-                    className={`sticky bottom-0 z-20 ${DAY_COL} border-t border-gray-200 bg-gray-50 py-1.5 text-center text-xs tabular-nums text-gray-600 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400`}
+                    className={`sticky bottom-0 z-20 border-t border-gray-200 bg-gray-50 py-1.5 text-center text-xs tabular-nums text-gray-600 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400`}
                   >
                     {t ? t.morning + t.afternoon : ""}
                   </td>
@@ -342,13 +366,12 @@ interface GroupProps {
   people: Staff[];
   days: DutyDay[];
   cells: Cells;
-  roles: string[];
   active: { staffId: string; date: string } | null;
   firstId: string | undefined;
 }
 
 /** A group title line and the people under it. */
-function GroupRows({ title, people, days, cells, roles, active, firstId }: GroupProps) {
+function GroupRows({ title, people, days, cells, active, firstId }: GroupProps) {
   return (
     <>
       <tr>
@@ -357,7 +380,7 @@ function GroupRows({ title, people, days, cells, roles, active, firstId }: Group
         </td>
       </tr>
       {people.map((p) => (
-        <GridRow key={p.staffId} person={p} row={cells[p.staffId]} days={days} roles={roles} activeDate={active?.staffId === p.staffId ? active.date : null} entry={!active && p.staffId === firstId} />
+        <GridRow key={p.staffId} person={p} row={cells[p.staffId]} days={days} activeDate={active?.staffId === p.staffId ? active.date : null} entry={!active && p.staffId === firstId} />
       ))}
     </>
   );

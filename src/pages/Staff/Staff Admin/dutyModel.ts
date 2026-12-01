@@ -55,21 +55,49 @@ export function defaultRole(staff: Staff | undefined, roles: string[]): string {
   return roles.find((r) => wanted.test(r)) ?? roles[roles.length - 1] ?? "";
 }
 
-/** "CC" for the first role, "SS" for the second; others have no prefix. */
-export function rolePrefix(role: string | null, roles: string[]): string {
-  const i = role ? roles.indexOf(role) : -1;
-  return i === 0 ? "CC" : i === 1 ? "SS" : "";
+/** The roles with a code on the chart, matched on their names; Junior Supervisor and Non-Teaching Staff have none. */
+const ROLE_CODES: [RegExp, string][] = [
+  [/chief/i, "CC"],
+  [/senior/i, "SS"],
+  [/inspection/i, "IS"],
+  [/understudy/i, "US"],
+];
+
+/** "CC", "SS", "IS" or "US" for a role with a code; "" for the others. */
+export function rolePrefix(role: string | null): string {
+  return (role && ROLE_CODES.find(([name]) => name.test(role))?.[1]) || "";
 }
+
+/** What Fill automatically remembers while the page is open: the numbers, the people picked per role and the options. */
+export interface AutoFillSettings {
+  /** Role -> number per session, as typed. */
+  counts: Record<string, string>;
+  /** Role -> the people picked for it. */
+  people: Record<string, string[]>;
+  /** The most duties per person, as typed ("" = no limit). */
+  max: string;
+  oneADay: boolean;
+  keep: boolean;
+}
+
+/** A Chief Conductor and a Senior Supervisor to start with; the rest is typed. */
+export const defaultAutoFill = (roles: string[]): AutoFillSettings => ({
+  counts: Object.fromEntries(roles.map((r) => [r, /chief|senior/i.test(r) ? "1" : "0"])),
+  people: {},
+  max: "",
+  oneADay: true,
+  keep: true,
+});
 
 /** The morning of the first day, as the By date view's choice ("2026-05-11|M"). */
 export const firstSlot = (days: DutyDay[]): string => (days.length > 0 ? `${days[0].date}|M` : "");
 
 const SESSION_TEXT: Record<DutySession, string> = { M: "M", A: "A", MA: "M/A" };
 
-/** What the cell shows: M, A, M/A (with CC· or SS· before it), or O. */
-export function cellCode(c: Cell, roles: string[]): string {
+/** What the cell shows: M, A, M/A (with CC·, SS·, IS· or US· before it), or O. */
+export function cellCode(c: Cell): string {
   if (c.kind === "other") return "O";
-  const prefix = rolePrefix(c.role, roles);
+  const prefix = rolePrefix(c.role);
   const session = SESSION_TEXT[c.session ?? "M"];
   return prefix ? `${prefix}·${session}` : session;
 }

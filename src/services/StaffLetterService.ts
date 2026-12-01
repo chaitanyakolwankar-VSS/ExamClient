@@ -68,6 +68,36 @@ export interface DutyEntry {
   note: string | null;
 }
 
+/** One role of Fill automatically: how many every session needs, and who takes it (empty = anyone not picked for a role). */
+export interface DutyAutoFillRole {
+  role: string;
+  perSession: number;
+  people: string[];
+}
+
+export interface DutyAutoFillRequest {
+  members: string[];
+  entries: DutyEntry[];
+  roles: DutyAutoFillRole[];
+  /** The most sessions one person gets in the exam period; null = no limit. */
+  maxPerPerson: number | null;
+  oneSessionPerDay: boolean;
+  keepMarked: boolean;
+  seed?: number;
+}
+
+export interface DutyAutoFillResult {
+  /** The whole chart after filling. */
+  entries: DutyEntry[];
+  sessions: number;
+  wanted: number;
+  filled: number;
+  fewest: number | null;
+  most: number | null;
+  /** Sessions that could not be filled. */
+  short: string[];
+}
+
 export interface DutyLetterLine {
   date: string;
   time: string;
@@ -397,7 +427,7 @@ export const DutyChartService = {
     return res.data;
   },
 
-/** The whole chart: the ordered people on it and all their duties. People left out lose their duties and letters. */
+  /** The whole chart: the ordered people on it and all their duties. People left out lose their duties and letters. */
   async saveEntries(id: string, letterDate: string, entries: DutyEntry[], members: string[]): Promise<DutyChartSaveResult> {
     const res = await apiClient.put<DutyChartSaveResult>(`/DutyCharts/${id}/entries`, { letterDate, entries, members });
     return res.data;
@@ -412,6 +442,17 @@ export const DutyChartService = {
   /** Every letter of the chart in one PDF. */
   pdf(id: string) {
     return getPdf(`/DutyCharts/${id}/pdf`);
+  },
+
+  /** Fill automatically: the chart on the screen with the open places shared out. Saves nothing. */
+  async autoFill(id: string, request: DutyAutoFillRequest): Promise<DutyAutoFillResult> {
+    const res = await apiClient.post<DutyAutoFillResult>(`/DutyCharts/${id}/autofill`, request);
+    return res.data;
+  },
+
+  /** The daily duty sheet to print and sign: every day, or one day (yyyy-MM-dd). */
+  dutySheet(id: string, date?: string) {
+    return getPdf(`/DutyCharts/${id}/duty-sheet`, date ? { date } : undefined);
   },
 
   /** Reads a filled-in sheet; preview = only check it. */
