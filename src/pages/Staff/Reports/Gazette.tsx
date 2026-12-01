@@ -40,7 +40,7 @@ export default function Gazette() {
   const [mergedExamId, setMergedExamId] = useState("");
 
   // Layout
-  const [studentsPerPage, setStudentsPerPage] = useState("4");
+  const [studentsPerPage, setStudentsPerPage] = useState("6");
   const [subjectsPerRow, setSubjectsPerRow] = useState("6");
 
   // Calculations (Sem 1 to 8)
@@ -107,7 +107,7 @@ export default function Gazette() {
     const course = courseOptions.find(c => String(c.value) === String(selectedCourse))?.label || "";
     const semester = semesterOptions.find(s => String(s.value) === String(selectedSemester))?.label || "";
     const exam = examOptions.find(e => String(e.value) === String(selectedExam))?.label || "";
-    return `Gazette_${course}_${semester}_${exam}`.replace(/[\s\/\\]+/g, '_');
+    return `Gazette_${course}_${semester}_${exam}`.replace(/[\s/\\]+/g, '_');
   };
 
   const handleDownloadPdf = async () => {
@@ -287,7 +287,10 @@ export default function Gazette() {
                 <Select
                   options={examOptions}
                   value={selectedExam}
-                  onChange={(value) => setSelectedExam(value)}
+                  onChange={(value) => {
+                    setSelectedExam(value);
+                    if (value === mergedExamId) setMergedExamId("");
+                  }}
                   placeholder="Select Exam"
                 />
               </motion.div>
@@ -406,7 +409,12 @@ export default function Gazette() {
                       <option value="2">2</option>
                       <option value="3">3</option>
                       <option value="4">4</option>
+                      <option value="5">5</option>
+                      <option value="6">6</option>
                     </select>
+                    <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      6 fits one A4 page with the signature block; use fewer for classes with many subjects.
+                    </p>
                   </div>
                   <div>
                     <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">Subjects Per Row</label>

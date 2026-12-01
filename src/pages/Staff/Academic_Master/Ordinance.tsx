@@ -2,10 +2,9 @@ import { useState, useEffect, useMemo } from "react";
 import ComponentCard from "../../../components/common/ComponentCard";
 import Select from "../../../components/form/Select";
 import Button from "../../../components/ui/button/Button";
-import { Plus, Pencil, Trash2, ChevronLeft, Save } from "lucide-react";
+import { Plus, Pencil, Trash2, ChevronDown, ChevronRight } from "lucide-react";
 import { Modal } from "../../../components/ui/modal";
 import Input from "../../../components/form/input/InputField";
-import MultiSelect from "../../../components/form/MultiSelect";
 import DataTable from "../../../components/ui/table/DataTable";
 import Swal from "sweetalert2";
 import {
@@ -13,20 +12,27 @@ import {
   PatternData,
   RuleSetData,
   Rule,
-  RuleCondition,
-  RuleAction,
   GradeMaster,
   GradeThreshold,
+  FactDetail,
+  ActionDetail,
 } from "../../../services/OrdinanceService";
 import { invalidateBootstrap } from "../../../data";
 import Alert from "../../../components/ui/alert/Alert";
-// import Checkbox from "../../../components/form/input/Checkbox";
-import Switch from "../../../components/form/switch/Switch"; // Import Switch
-
-interface Option {
-  value: string;
-  label: string;
-}
+import Switch from "../../../components/form/switch/Switch";
+import RuleList from "./ordinance/RuleList";
+import RuleEditor from "./ordinance/RuleEditor";
+import RuleTemplatesDialog from "./ordinance/RuleTemplatesDialog";
+import TestOnStudentPanel from "./ordinance/TestOnStudentPanel";
+import { ActionButton, FieldSelect } from "./ordinance/ui";
+import {
+  OPERATOR_WORDS,
+  cloneRuleForEdit,
+  newRule,
+  nameCharsProblem,
+  validateRule,
+} from "./ordinance/ruleHelpers";
+import type { Option, RuleErrors } from "./ordinance/ruleHelpers";
 
 type AlertInfo = {
   variant: "success" | "warning" | "error";
@@ -34,40 +40,17 @@ type AlertInfo = {
   message: string;
 };
 
-const allowedCharsRegex = /^[a-zA-Z0-9\-\[\]()+/.,\s]*$/;
-
-/** Word-form operators used by the seed scripts -> the symbol form the editor offers. */
-const OPERATOR_ALIASES: Record<string, string> = {
-  equals: "==",
-  notequals: "!=",
-  greaterthan: ">",
-  greaterorequal: ">=",
-  greaterthanorequal: ">=",
-  lessthan: "<",
-  lessorequal: "<=",
-  lessthanorequal: "<=",
+/** Rule scopes as the exam office says them; the stored value stays the engine key. */
+const SCOPE_WORDS: Record<string, string> = {
+  FailingSubjects: "Failing heads/subjects",
+  FailingHeads: "Failing heads/subjects",
+  AllSubjects: "Every subject",
+  All: "Every subject",
+  PassingSubjects: "Passed subjects",
+  AbsentSubjects: "Absent subjects",
+  NotAttempted: "Subjects not attempted",
+  Subject: "Re-sat subjects",
 };
-
-const normalizeOperator = (operator: string | undefined) =>
-  OPERATOR_ALIASES[(operator || "").toLowerCase()] ?? operator ?? "";
-
-/**
- * Keeps a stored value selectable when it is not one of the built-in options (e.g. the
- * "GraceChart" param type used by the ordinance seed). Without this the select falls back
- * to its first option and saving silently rewrites the rule.
- */
-const withCurrentValue = (
-  options: { value: string; label: string }[],
-  value: string | undefined,
-) =>
-  value && !options.some((option) => option.value === value)
-    ? [...options, { value, label: value }]
-    : options;
-
-/** UpgradeGrade with no % (param 1), marks (param 2) or Max Limit spends a default pool on the API (UpgradeGradeHandler). */
-const UPGRADE_DEFAULT_POOL = 10;
-const usesDefaultUpgradePool = (a: Pick<RuleAction, "actionType" | "param1Value" | "param2Value" | "maxLimit">) =>
-  a.actionType === "UpgradeGrade" && !((a.param1Value ?? 0) > 0) && !((a.param2Value ?? 0) > 0) && !((a.maxLimit ?? 0) > 0);
 
 const GRADE_PRESETS = [
   { value: "10pt_cbgs", label: "10-Point Scale (CBGS)" },
@@ -80,6 +63,8 @@ export default function Ordinance() {
   const [metadataFacts, setMetadataFacts] = useState<Option[]>([]);
   const [metadataActions, setMetadataActions] = useState<Option[]>([]);
   const [metadataOperators, setMetadataOperators] = useState<Option[]>([]);
+  const [factDetails, setFactDetails] = useState<FactDetail[]>([]);
+  const [actionDetails, setActionDetails] = useState<ActionDetail[]>([]);
   const [metadataScopes, setMetadataScopes] = useState<string[]>([]);
   const [metadataHeadTypes, setMetadataHeadTypes] = useState<string[]>([]);
 
@@ -108,17 +93,16 @@ export default function Ordinance() {
   // Rule State
   const [rules, setRules] = useState<Rule[]>([]);
   const [ruleViewMode, setRuleViewMode] = useState<"list" | "form">("list");
-  const [currentRule, setCurrentRule] = useState<Rule>({
-    ruleSetId: "",
-    name: "",
-    priority: 0,
-    isEnabled: true,
-    stopOnSuccess: false,
-    ordinanceSymbol: "",
-    conditions: [],
-    actions: [],
-  });
+  const [currentRule, setCurrentRule] = useState<Rule>(newRule("", 1));
+  const [savedRuleJson, setSavedRuleJson] = useState("");
+  const [ruleErrors, setRuleErrors] = useState<RuleErrors | null>(null);
+  const [ruleAlert, setRuleAlert] = useState<AlertInfo | null>(null);
   const [isRuleSubmitting, setIsRuleSubmitting] = useState(false);
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
+  const [isTestOpen, setIsTestOpen] = useState(true);
+  const [patternFieldError, setPatternFieldError] = useState<string | null>(null);
+  const [ruleSetFieldError, setRuleSetFieldError] = useState<string | null>(null);
+
 
   const [loading, setLoading] = useState(false);
   const [pageAlert, setPageAlert] = useState<AlertInfo | null>(null);
@@ -169,43 +153,35 @@ export default function Ordinance() {
       : metadataActions.filter((a) => a.value !== "AllowExamAssignment");
   }, [metadataActions, ruleSets, ruleSet]);
 
-  // Target multiselect options: fixed subject scopes + this college's configured head labels.
+  // Target multiselect options: fixed subject scopes (in exam-office words) + this college's configured head labels.
   const targetBaseOptions = useMemo(
     () => [
-      ...metadataScopes.map((s) => ({ value: s, text: s })),
+      ...metadataScopes.map((s) => ({ value: s, text: SCOPE_WORDS[s] ?? s })),
       ...metadataHeadTypes.map((h) => ({ value: h, text: `Head: ${h}` })),
     ],
     [metadataScopes, metadataHeadTypes]
   );
 
-  const parseTarget = (target?: string) =>
-    (target ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-
-  /** Options for one action's Target, keeping any already-stored token that isn't in the base list. */
-  const targetOptionsFor = (target?: string) => {
-    const opts = [...targetBaseOptions];
-    parseTarget(target).forEach((tok) => {
-      if (!opts.some((o) => o.value.toLowerCase() === tok.toLowerCase())) opts.push({ value: tok, text: tok });
-    });
-    return opts;
-  };
-
   // --- Effects ---
   useEffect(() => {
     if (pageAlert) {
-      const timer = setTimeout(() => setPageAlert(null), 1500);
+      // Errors and warnings stay until dismissed; only success messages fade.
+      if (pageAlert.variant !== "success") return;
+      const timer = setTimeout(() => setPageAlert(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [pageAlert]);
   useEffect(() => {
     if (patternModalAlert) {
-      const timer = setTimeout(() => setPatternModalAlert(null), 1500);
+      if (patternModalAlert.variant !== "success") return;
+      const timer = setTimeout(() => setPatternModalAlert(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [patternModalAlert]);
   useEffect(() => {
     if (ruleSetModalAlert) {
-      const timer = setTimeout(() => setRuleSetModalAlert(null), 1500);
+      if (ruleSetModalAlert.variant !== "success") return;
+      const timer = setTimeout(() => setRuleSetModalAlert(null), 5000);
       return () => clearTimeout(timer);
     }
   }, [ruleSetModalAlert]);
@@ -213,9 +189,17 @@ export default function Ordinance() {
   const fetchMetadata = async () => {
     try {
       const data = await OrdinanceService.getEngineMetadata();
-      setMetadataFacts(data.facts.map((f: string) => ({ value: f, label: f })));
-      setMetadataActions(data.actions.map((a: string) => ({ value: a, label: a })));
-      setMetadataOperators(data.operators.map((o: string) => ({ value: o, label: o })));
+      const fd = data.factDetails ?? [];
+      const ad = data.actionDetails ?? [];
+      setFactDetails(fd);
+      setActionDetails(ad);
+      setMetadataFacts(
+        data.facts.map((f: string) => ({ value: f, label: fd.find((d) => d.name === f)?.label || f })),
+      );
+      setMetadataActions(
+        data.actions.map((a: string) => ({ value: a, label: ad.find((d) => d.name === a)?.label || a })),
+      );
+      setMetadataOperators(data.operators.map((o: string) => ({ value: o, label: OPERATOR_WORDS[o] ?? o })));
       setMetadataScopes(data.subjectScopes ?? []);
       setMetadataHeadTypes(data.headTypes ?? []);
     } catch (error) {
@@ -469,6 +453,12 @@ export default function Ordinance() {
   };
 
   const handleSaveOrUpdatePattern = async () => {
+    const problem = nameCharsProblem(patternName) || nameCharsProblem(patternDescription);
+    if (problem) {
+      setPatternFieldError(problem);
+      return;
+    }
+    setPatternFieldError(null);
     if (!patternName.trim()) {
       setPatternModalAlert({
         variant: "warning",
@@ -617,6 +607,12 @@ export default function Ordinance() {
   };
 
   const handleSaveOrUpdateRuleSet = async () => {
+    const problem = nameCharsProblem(ruleSetName);
+    if (problem) {
+      setRuleSetFieldError(problem);
+      return;
+    }
+    setRuleSetFieldError(null);
     if (!ruleSetName.trim()) {
       setRuleSetModalAlert({
         variant: "warning",
@@ -723,14 +719,40 @@ export default function Ordinance() {
   };
 
   // --- Rule Functions ---
+  // The editor is closed whenever another rule set is picked.
   useEffect(() => {
-    if (ruleSet) {
-      fetchRules(ruleSet);
-    } else {
-      setRules([]);
-      setRuleViewMode("list");
-    }
+    setRuleViewMode("list");
   }, [ruleSet]);
+
+  const isDirty = ruleViewMode === "form" && JSON.stringify(currentRule) !== savedRuleJson;
+
+  // Warn on reload / closing the tab while the editor has unsaved edits.
+  useEffect(() => {
+    if (!isDirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isDirty]);
+
+  /** Resolves true when it is fine to leave the editor (nothing unsaved, or the user agreed to discard). */
+  const confirmDiscard = async (): Promise<boolean> => {
+    if (!isDirty) return true;
+    const result = await Swal.fire({
+      title: "Discard your changes?",
+      text: "This rule has changes that have not been saved. If you leave now they will be lost.",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#d33",
+      cancelButtonColor: "#3085d6",
+      confirmButtonText: "Discard changes",
+      cancelButtonText: "Keep editing",
+    });
+    return result.isConfirmed;
+  };
+
 
   const fetchRules = async (ruleSetId: string) => {
     try {
@@ -745,109 +767,38 @@ export default function Ordinance() {
     }
   };
 
-  const handleCreateRule = () => {
-    setCurrentRule({
-      ruleSetId: ruleSet,
-      name: "",
-      priority: 0,
-      isEnabled: true,
-      stopOnSuccess: false,
-      ordinanceSymbol: "",
-      conditions: [{ factName: "", operator: "", value: "" }],
-      actions: [
-        {
-          actionType: "",
-          calculationMode: "",
-          param1Type: "None",
-          param1Value: 0,
-          param2Type: "None",
-          param2Value: 0,
-          maxLimit: 0,
-          maxTargetCount: 0,
-          target: "FailingSubjects",
-        },
-      ],
-    });
+  const openEditor = (rule: Rule) => {
+    setCurrentRule(rule);
+    setSavedRuleJson(JSON.stringify(rule));
+    setRuleErrors(null);
+    setRuleAlert(null);
     setRuleViewMode("form");
   };
 
-  const handleEditRule = (rule: Rule) => {
-    // Deep copy to avoid mutating state directly
-    const copy: Rule = JSON.parse(JSON.stringify(rule));
+  const handleCreateRule = () => {
+    // New rules run last; the order is changed on the list.
+    const nextPriority = rules.reduce((max, r) => Math.max(max, r.priority), 0) + 1;
+    openEditor(newRule(ruleSet, nextPriority));
+  };
 
-    // Seeded rules store operators in word form ("GreaterOrEqual"); the metadata endpoint
-    // only offers the symbol form. The engine accepts both, but a <select> whose value
-    // matches no option silently displays the first one ("==") -- and saving would then
-    // persist that, quietly changing ">= 1" into "== 1". Map to the symbol the editor can
-    // actually show, so what is displayed is what gets saved.
-    copy.conditions = (copy.conditions || []).map((cond) => ({
-      ...cond,
-      operator: normalizeOperator(cond.operator),
-    }));
+  const handleEditRule = (rule: Rule) => openEditor(cloneRuleForEdit(rule));
 
-    setCurrentRule(copy);
-    setRuleViewMode("form");
+  const handleBackToList = async () => {
+    if (await confirmDiscard()) setRuleViewMode("list");
   };
 
   const handleSaveRule = async () => {
-    if (!currentRule.name.trim()) {
-      setPageAlert({
+    const errors = validateRule(currentRule);
+    setRuleErrors(errors);
+    if (errors.count > 0) {
+      setRuleAlert({
         variant: "warning",
-        title: "Validation Error",
-        message: "Rule Name is required.",
+        title: "Please check the rule",
+        message: "Some details are missing or need fixing. They are marked below.",
       });
       return;
     }
-
-    if (!currentRule.ordinanceSymbol) {
-      setPageAlert({
-        variant: "warning",
-        title: "Validation Error",
-        message: "Ordinance Symbol is mandatory.",
-      });
-      return;
-    }
-
-    if (currentRule.conditions.length === 0) {
-      setPageAlert({
-        variant: "warning",
-        title: "Validation Error",
-        message: "At least one condition (IF) is required.",
-      });
-      return;
-    }
-
-    if (currentRule.actions.length === 0) {
-      setPageAlert({
-        variant: "warning",
-        title: "Validation Error",
-        message: "At least one action (THEN) is required.",
-      });
-      return;
-    }
-
-    // Comprehensive Validation
-    for (const cond of currentRule.conditions) {
-      if (!cond.factName || !cond.operator || !cond.value.trim()) {
-        setPageAlert({
-          variant: "warning",
-          title: "Incomplete Condition",
-          message: "All fields in conditions are mandatory.",
-        });
-        return;
-      }
-    }
-
-    for (const act of currentRule.actions) {
-      if (!act.actionType || !act.calculationMode || !act.target) {
-        setPageAlert({
-          variant: "warning",
-          title: "Incomplete Action",
-          message: "Action Type, Mode, and Target are mandatory.",
-        });
-        return;
-      }
-    }
+    setRuleAlert(null);
 
     setIsRuleSubmitting(true);
     try {
@@ -865,10 +816,11 @@ export default function Ordinance() {
           showConfirmButton: false,
           timer: 1500,
         });
+        setSavedRuleJson(JSON.stringify(currentRule)); // nothing unsaved any more
         setRuleViewMode("list");
         fetchRules(ruleSet);
       } else {
-        setPageAlert({
+        setRuleAlert({
           variant: "error",
           title: "Error",
           message: response.message || "Operation failed.",
@@ -876,7 +828,7 @@ export default function Ordinance() {
       }
     } catch (error) {
       const apiMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      setPageAlert({
+      setRuleAlert({
         variant: "error",
         title: "Error",
         message: apiMessage || "An unexpected error occurred while saving the rule.",
@@ -886,140 +838,11 @@ export default function Ordinance() {
     }
   };
 
-  const handleDeleteRule = async (ruleId: string) => {
-    Swal.fire({
-      title: "Delete Rule?",
-      text: "This cannot be undone!",
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonColor: "#d33",
-      cancelButtonColor: "#3085d6",
-      confirmButtonText: "Yes, delete it!",
-    }).then(async (result) => {
-      if (result.isConfirmed) {
-        try {
-          const response = await OrdinanceService.deleteRule(ruleId);
-          if (response.success) {
-            setPageAlert({
-              variant: "success",
-              title: "Deleted",
-              message: response.message,
-            });
-            fetchRules(ruleSet);
-          } else {
-            setPageAlert({
-              variant: "error",
-              title: "Error",
-              message: response.message || "Failed to delete rule.",
-            });
-          }
-        } catch (error) {
-          const apiMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
-          setPageAlert({
-            variant: "error",
-            title: "Error",
-            message: apiMessage || "An unexpected error occurred.",
-          });
-        }
-      }
-    });
-  };
+  const ruleMeta = useMemo(() => ({ factDetails, actionDetails }), [factDetails, actionDetails]);
+  const activeRuleSet = ruleSets.find((rs) => rs.ruleSetId === ruleSet);
+  const activeRuleSetName = activeRuleSet?.name || ruleSetOptions.find((o) => o.value === ruleSet)?.label || "";
+  const activePatternName = patterns.find((p) => p.patternId === pattern)?.patternName || "";
 
-  // --- Rule Form Helpers (Conditions) ---
-  const addCondition = () => {
-    setCurrentRule((prev) => ({
-      ...prev,
-      conditions: [
-        ...prev.conditions,
-        { factName: "", operator: "", value: "" },
-      ],
-    }));
-  };
-
-  const removeCondition = (index: number) => {
-    setCurrentRule((prev) => ({
-      ...prev,
-      conditions: prev.conditions.filter((_, i) => i !== index),
-    }));
-  };
-
-  const updateCondition = (
-    index: number,
-    field: keyof RuleCondition,
-    value: string,
-  ) => {
-    setCurrentRule((prev) => {
-      const newConditions = [...prev.conditions];
-      newConditions[index] = { ...newConditions[index], [field]: value };
-      return { ...prev, conditions: newConditions };
-    });
-  };
-
-  // --- Rule Form Helpers (Actions) ---
-  const addAction = () => {
-    setCurrentRule((prev) => ({
-      ...prev,
-      actions: [
-        ...prev.actions,
-        {
-          actionType: "",
-          calculationMode: "",
-          param1Type: "None",
-          param1Value: 0,
-          param2Type: "None",
-          param2Value: 0,
-          maxLimit: 0,
-          maxTargetCount: 0,
-          target: "FailingSubjects",
-        },
-      ],
-    }));
-  };
-
-  const removeAction = (index: number) => {
-    setCurrentRule((prev) => ({
-      ...prev,
-      actions: prev.actions.filter((_, i) => i !== index),
-    }));
-  };
-
-  const updateAction = (
-    index: number,
-    field: keyof RuleAction,
-    value: string | number,
-  ) => {
-    setCurrentRule((prev) => {
-      const newActions = [...prev.actions];
-      newActions[index] = { ...newActions[index], [field]: value };
-      return { ...prev, actions: newActions };
-    });
-  };
-
-  const getRuleSummary = () => {
-    if (currentRule.conditions.length === 0 && currentRule.actions.length === 0) {
-      return "Start by adding conditions and actions.";
-    }
-
-    const condStrings = currentRule.conditions.map((c) => {
-      if (!c.factName || !c.operator || !c.value) return "...";
-      return `${c.factName} ${c.operator} ${c.value}`;
-    });
-
-    const actStrings = currentRule.actions.map((a) => {
-      if (!a.actionType || !a.calculationMode) return "...";
-      let summary = `${a.actionType} via ${a.calculationMode}`;
-      if (a.param1Type !== "None") summary += ` (${a.param1Type}: ${a.param1Value ?? 0})`;
-      summary += ` to ${a.target}`;
-      if ((a.maxLimit ?? 0) > 0) summary += ` (Max: ${a.maxLimit})`;
-      else if (usesDefaultUpgradePool(a)) summary += ` (Max: ${UPGRADE_DEFAULT_POOL}, default)`;
-      return summary;
-    });
-
-    const ifText = condStrings.length > 0 ? `IF (${condStrings.join(" AND ")})` : "IF (No conditions)";
-    const thenText = actStrings.length > 0 ? `THEN (${actStrings.join(", ")})` : "THEN (No actions)";
-
-    return `${ifText} → ${thenText}`;
-  };
 
   const patternColumns = [
     { key: "patternName", label: "Pattern Name", sortable: true },
@@ -1029,23 +852,13 @@ export default function Ordinance() {
       label: "Actions",
       render: (row: PatternData) => (
         <div className="flex gap-2 justify-end">
-          <Button
-            className="border-green-800 text-green-800 hover:bg-green-100"
-            variant="outline"
-            size="sm"
-            onClick={() => openPatternModalForEdit(row)}
-          >
-            <Pencil className="h-4 w-4" />
-          </Button>
+          <ActionButton tone="green" label={`Edit pattern ${row.patternName}`} onClick={() => openPatternModalForEdit(row)}>
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+          </ActionButton>
           {row.patternId && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-red-800 text-red-800 hover:bg-red-100"
-              onClick={() => handleDeletePattern(row.patternId!)}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+            <ActionButton tone="red" label={`Delete pattern ${row.patternName}`} onClick={() => handleDeletePattern(row.patternId!)}>
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </ActionButton>
           )}
         </div>
       ),
@@ -1064,435 +877,16 @@ export default function Ordinance() {
       label: "Actions",
       render: (row: RuleSetData) => (
         <div className="flex gap-2 justify-end">
-          <Button
-            variant="outline"
-            className="border-green-800 text-green-800 hover:bg-green-100"
-            size="sm"
-            onClick={() => openRuleSetModalForEdit(row)}
-          >
-            <Pencil className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="border-red-800 text-red-800 hover:bg-red-100"
-            onClick={() => handleDeleteRuleSet(row.ruleSetId!)}
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          <ActionButton tone="green" label={`Edit RuleSet ${row.name}`} onClick={() => openRuleSetModalForEdit(row)}>
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+          </ActionButton>
+          <ActionButton tone="red" label={`Delete RuleSet ${row.name}`} onClick={() => handleDeleteRuleSet(row.ruleSetId!)}>
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </ActionButton>
         </div>
       ),
     },
   ];
-
-  // --- Render Helpers ---
-  const renderRulesList = () => {
-    const ruleColumns = [
-      { key: "priority", label: "Priority", sortable: true },
-      { key: "name", label: "Rule Name", sortable: true },
-      {
-        key: "isEnabled",
-        label: "Status",
-        render: (r: Rule) => (
-          <span
-            className={`px-2 py-1 rounded text-xs ${r.isEnabled ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-600"}`}
-          >
-            {r.isEnabled ? "Enabled" : "Disabled"}
-          </span>
-        ),
-      },
-      {
-        key: "summary",
-        label: "Summary",
-        render: (r: Rule) => (
-          <span className="text-sm text-gray-500">
-            {r.conditions.length} Conds, {r.actions.length} Actions
-          </span>
-        ),
-      },
-      {
-        key: "actions",
-        label: "Actions",
-        render: (r: Rule) => (
-          <div className="flex gap-2 justify-end">
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-blue-800 text-blue-800 hover:bg-blue-100"
-              onClick={() => handleEditRule(r)}
-            >
-              <Pencil className="h-4 w-4" />
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="border-red-800 text-red-800 hover:bg-red-100"
-              onClick={() => handleDeleteRule(r.ruleId!)}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          </div>
-        ),
-      },
-    ];
-
-    return (
-      <div className="mt-8 border-t pt-6">
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-semibold text-gray-800">
-            Rules for "{ruleSetOptions.find((o) => o.value === ruleSet)?.label}"
-          </h3>
-          <Button onClick={handleCreateRule} size="sm" className="gap-2">
-            <Plus className="h-4 w-4" /> Add New Rule
-          </Button>
-        </div>
-        <DataTable
-          data={rules}
-          columns={ruleColumns}
-          searchKeys={["name"]}
-          pageSizeOptions={[10, 20, 50]}
-        />
-      </div>
-    );
-  };
-
-  const renderRuleForm = () => {
-    return (
-      <div className="mt-8 border-t pt-6">
-        <div className="flex justify-between items-center mb-6">
-          <div className="flex items-center gap-3">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setRuleViewMode("list")}
-            >
-              <ChevronLeft className="h-4 w-4" /> Back
-            </Button>
-            <h3 className="text-lg font-semibold text-gray-800">
-              {currentRule.ruleId ? "Edit Rule" : "Create New Rule"}
-            </h3>
-          </div>
-          
-          <div className="flex items-center gap-4 flex-grow justify-end">
-            {pageAlert && (
-              <div className="max-w-2xl flex-grow">
-                <Alert
-                  variant={pageAlert.variant}
-                  title={pageAlert.title}
-                  message={pageAlert.message}
-                />
-              </div>
-            )}
-            <Button
-              onClick={handleSaveRule}
-              disabled={isRuleSubmitting}
-              className="gap-2 bg-green-600 hover:bg-green-700 text-white whitespace-nowrap"
-            >
-              <Save className="h-4 w-4" />
-              {isRuleSubmitting
-                ? "Saving..."
-                : currentRule.ruleId
-                  ? "Update Rule"
-                  : "Save Rule"}
-            </Button>
-          </div>
-        </div>
-
-        {/* Rule Summary Banner */}
-        <div className="mb-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-          <h4 className="text-xs font-bold text-blue-600 uppercase mb-1">Live Rule Summary</h4>
-          <p className="text-blue-800 font-medium">{getRuleSummary()}</p>
-        </div>
-
-        {/* Rule Header Fields */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6 bg-gray-50 p-4 rounded-lg border">
-          <Input
-            label="Rule Name"
-            value={currentRule.name}
-            onChange={(e) => {
-              if (allowedCharsRegex.test(e.target.value)) {
-                setCurrentRule({ ...currentRule, name: e.target.value });
-              }
-            }}
-            maxLength={100}
-            placeholder="e.g., Condonation for 1 Subject"
-          />
-          <Input
-            label="Priority (Order)"
-            type="number"
-            value={currentRule.priority.toString()}
-            onChange={(e) =>
-              setCurrentRule({
-                ...currentRule,
-                priority: parseInt(e.target.value) || 0,
-              })
-            }
-          />
-          <div className="flex flex-col gap-4">
-            <label className="text-sm font-medium text-gray-700">
-              Ordinance Symbol
-            </label>
-            <Select
-              options={[
-                { value: "", label: "None" },
-                { value: "*", label: "Condonation (*)" },
-                { value: "@", label: "Grace (@)" },
-                { value: "#", label: "Quota (#)" },
-                { value: "^", label: "^ (Resolution)" },
-                { value: "!", label: "! (50% Grace)" },
-                { value: "~", label: "Dyslexia (~)" },
-              ]}
-              value={currentRule.ordinanceSymbol || ""}
-              onChange={(val) =>
-                setCurrentRule({ ...currentRule, ordinanceSymbol: val })
-              }
-            />
-            <div className="flex gap-4">
-              <Switch
-                key={`enabled-${currentRule.ruleId || "new"}`}
-                label="Enabled"
-                defaultChecked={currentRule.isEnabled}
-                onChange={(checked) =>
-                  setCurrentRule({ ...currentRule, isEnabled: checked })
-                }
-              />
-              <Switch
-                key={`stop-${currentRule.ruleId || "new"}`}
-                label="Stop on Success"
-                defaultChecked={currentRule.stopOnSuccess}
-                onChange={(checked) =>
-                  setCurrentRule({ ...currentRule, stopOnSuccess: checked })
-                }
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Conditions Builder */}
-        <div className="mb-6">
-          <div className="flex justify-between items-center mb-2">
-            <h4 className="text-md font-medium text-gray-700">
-              IF (Conditions)
-            </h4>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={addCondition}
-              className="text-xs"
-            >
-              <Plus className="h-3 w-3 mr-1" /> Add Condition
-            </Button>
-          </div>
-          <div className="border rounded-md overflow-hidden">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-gray-100 text-gray-600 uppercase">
-                <tr>
-                  <th className="px-4 py-2">Fact</th>
-                  <th className="px-4 py-2">Operator</th>
-                  <th className="px-4 py-2">Value</th>
-                  <th className="px-4 py-2 w-16"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {currentRule.conditions.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="px-4 py-4 text-center text-gray-400">
-                      No conditions added. Rule will always apply?
-                    </td>
-                  </tr>
-                )}
-                {currentRule.conditions.map((cond, idx) => (
-                  <tr key={idx} className="bg-white">
-                    <td className="px-2 py-2">
-                      <Select
-                        options={metadataFacts}
-                        value={cond.factName}
-                        onChange={(val) => updateCondition(idx, "factName", val)}
-                        placeholder="Select Fact"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <Select
-                        options={metadataOperators}
-                        value={cond.operator}
-                        onChange={(val) => updateCondition(idx, "operator", val)}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <Input
-                        value={cond.value}
-                        onChange={(e) => updateCondition(idx, "value", e.target.value)}
-                        placeholder="Value"
-                        maxLength={100}
-                        className="h-10"
-                      />
-                    </td>
-                    <td className="px-2 py-2 text-right">
-                      <button
-                        onClick={() => removeCondition(idx)}
-                        className="text-red-500 hover:text-red-700 p-1"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Actions Builder */}
-        <div className="mb-6">
-          <div className="flex justify-between items-center mb-2">
-            <h4 className="text-md font-medium text-gray-700">
-              THEN (Actions)
-            </h4>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={addAction}
-              className="text-xs"
-            >
-              <Plus className="h-3 w-3 mr-1" /> Add Action
-            </Button>
-          </div>
-          <div className="border rounded-md overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-gray-100 text-gray-600 uppercase">
-                <tr>
-                  <th className="px-4 py-2 min-w-[150px]">Action Type</th>
-                  <th className="px-4 py-2 min-w-[150px]">Mode</th>
-                  <th className="px-4 py-2 min-w-[200px]">Param 1 (Type/Val)</th>
-                  <th className="px-4 py-2 min-w-[200px]">Param 2 (Type/Val)</th>
-                  <th className="px-4 py-2 min-w-[100px]">Max Limit</th>
-                  <th className="px-4 py-2 min-w-[150px]">Expression (Math)</th>
-                  <th className="px-4 py-2 min-w-[120px]">Target</th>
-                  <th className="px-4 py-2 w-16"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {currentRule.actions.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-4 text-center text-gray-400">
-                      No actions defined.
-                    </td>
-                  </tr>
-                )}
-                {currentRule.actions.map((act, idx) => (
-                  <tr key={idx} className="bg-white align-top">
-                    <td className="px-2 py-2">
-                      <Select
-                        options={availableActions}
-                        value={act.actionType}
-                        onChange={(val) => updateAction(idx, "actionType", val)}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <Select
-                        options={[
-                          { value: "Fixed", label: "Fixed Value" },
-                          { value: "MinOf", label: "Whichever is Less (MinOf)" },
-                          { value: "MaxOf", label: "Whichever is More (MaxOf)" },
-                          { value: "PercentOfSubject", label: "% of Subject" },
-                          { value: "PercentOfAggregate", label: "% of Aggregate" },
-                        ]}
-                        value={act.calculationMode}
-                        onChange={(val) => updateAction(idx, "calculationMode", val)}
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <div className="space-y-1">
-                        <Select
-                          options={withCurrentValue(
-                            [
-                              { value: "None", label: "None" },
-                              { value: "Value", label: "Value" },
-                              { value: "PercentOfSubject", label: "% of Subject" },
-                              { value: "PercentOfAggregate", label: "% of Aggregate" },
-                            ],
-                            act.param1Type,
-                          )}
-                          value={act.param1Type}
-                          onChange={(val) => updateAction(idx, "param1Type", val)}
-                        />
-                        <Input
-                          type="number"
-                          value={act.param1Value?.toString() ?? ""}
-                          onChange={(e) => updateAction(idx, "param1Value", parseFloat(e.target.value) || 0)}
-                          placeholder="Value"
-                        />
-                      </div>
-                    </td>
-                    <td className="px-2 py-2">
-                      <div className="space-y-1">
-                        <Select
-                          options={withCurrentValue(
-                            [
-                              { value: "None", label: "None" },
-                              { value: "Value", label: "Value" },
-                              { value: "PercentOfSubject", label: "% of Subject" },
-                              { value: "PercentOfAggregate", label: "% of Aggregate" },
-                            ],
-                            act.param2Type,
-                          )}
-                          value={act.param2Type}
-                          onChange={(val) => updateAction(idx, "param2Type", val)}
-                        />
-                        <Input
-                          type="number"
-                          value={act.param2Value?.toString() ?? ""}
-                          onChange={(e) => updateAction(idx, "param2Value", parseFloat(e.target.value) || 0)}
-                          placeholder="Value"
-                        />
-                      </div>
-                    </td>
-                    <td className="px-2 py-2">
-                      <Input
-                        type="number"
-                        value={act.maxLimit?.toString() ?? ""}
-                        onChange={(e) => updateAction(idx, "maxLimit", parseFloat(e.target.value) || 0)}
-                      />
-                      {usesDefaultUpgradePool(act) && (
-                        <p className="mt-1 text-xs text-gray-400" title="No % or marks limit and no Max Limit set">
-                          Default: {UPGRADE_DEFAULT_POOL} marks
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-2 py-2">
-                      <Input
-                        value={act.expression || ""}
-                        onChange={(e) => updateAction(idx, "expression", e.target.value)}
-                        placeholder="[SubjectOutOf] * 0.01"
-                      />
-                    </td>
-                    <td className="px-2 py-2 min-w-[230px]">
-                      <MultiSelect
-                        label=""
-                        options={targetOptionsFor(act.target)}
-                        value={parseTarget(act.target)}
-                        onChange={(sel) => updateAction(idx, "target", sel.join(", "))}
-                        placeholder="Every subject & head"
-                      />
-                      <p className="mt-1 text-xs text-gray-500">Empty = every subject &amp; head. Pick subject scopes and/or head names.</p>
-                    </td>
-                    <td className="px-2 py-2 text-right">
-                      <button
-                        onClick={() => removeAction(idx)}
-                        className="text-red-500 hover:text-red-700 p-1 mt-2"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    );
-  };
 
   return (
     <>
@@ -1503,48 +897,45 @@ export default function Ordinance() {
               variant={pageAlert.variant}
               title={pageAlert.title}
               message={pageAlert.message}
+              onClose={() => setPageAlert(null)}
             />
           )}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
             <div className="flex items-center gap-2">
-              <div className="flex-grow lg:max-w-xs">
+              <div className="flex-grow lg:max-w-xs" role="group" aria-label="Pattern">
                 <Select
                   options={patternOptions}
                   placeholder="Select Pattern"
                   value={pattern}
-                  onChange={(value) => {
+                  onChange={async (value) => {
+                    if (!(await confirmDiscard())) return;
                     setPattern(value);
                     setRuleSet(""); // Reset RuleSet when Pattern changes
                   }}
                   disabled={loading}
                 />
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={openPatternModalForNew}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
+              <ActionButton label="Add or manage patterns" onClick={openPatternModalForNew}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              </ActionButton>
             </div>
             {pattern && (
               <div className="flex items-center gap-2">
-                <div className="flex-grow">
+                <div className="flex-grow" role="group" aria-label="Exam type RuleSet">
                   <Select
                     options={ruleSetOptions}
                     placeholder="Select Exam Type RuleSet"
                     value={ruleSet}
-                    onChange={(value) => setRuleSet(value)}
+                    onChange={async (value) => {
+                      if (!(await confirmDiscard())) return;
+                      setRuleSet(value);
+                    }}
                     disabled={!pattern || loading}
                   />
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={openRuleSetModalForNew}
-                >
-                  <Plus className="h-4 w-4" />
-                </Button>
+                <ActionButton label="Add or manage exam type RuleSets" onClick={openRuleSetModalForNew}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                </ActionButton>
               </div>
             )}
           </div>
@@ -1569,7 +960,7 @@ export default function Ordinance() {
                 Select the grading scale (e.g., 10-Point, 7-Point) that applies when this exam type RuleSet is executed.
               </p>
               <div className="flex items-center gap-3 max-w-lg">
-                <div className="flex-grow">
+                <div className="flex-grow" role="group" aria-label="Grading system">
                   <Select
                     options={gradeMasterOptions}
                     placeholder="Select Grading System"
@@ -1583,7 +974,7 @@ export default function Ordinance() {
                   size="sm"
                   className="bg-brand-600 hover:bg-brand-700 text-white whitespace-nowrap"
                 >
-                  {isLinkingGrade ? "Linking..." : "Save Link"}
+                  {isLinkingGrade ? "Linking…" : "Save Link"}
                 </Button>
               </div>
             </div>
@@ -1592,11 +983,76 @@ export default function Ordinance() {
           {/* Rules Section - Only visible when a RuleSet is selected */}
           {ruleSet && (
             <div className="mt-4">
-              {ruleViewMode === "list" ? renderRulesList() : renderRuleForm()}
+              {ruleViewMode === "list" ? (
+                <>
+                  <RuleList
+                    ruleSetName={activeRuleSetName}
+                    rules={rules}
+                    meta={ruleMeta}
+                    onAdd={handleCreateRule}
+                    onTemplates={() => setIsTemplatesOpen(true)}
+                    onEdit={handleEditRule}
+                    onChanged={() => fetchRules(ruleSet)}
+                    onAlert={setPageAlert}
+                  />
+                  <section className="mt-8 border-t pt-4" aria-label="Test on a student">
+                    <button
+                      type="button"
+                      aria-expanded={isTestOpen}
+                      onClick={() => setIsTestOpen((v) => !v)}
+                      className="flex items-center gap-2 rounded text-base font-semibold text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/60 dark:text-white/90"
+                    >
+                      {isTestOpen ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+                      Test on a student
+                    </button>
+                    {isTestOpen && (
+                      <div className="mt-3">
+                        <TestOnStudentPanel
+                          ruleSetId={ruleSet}
+                          ruleSetName={activeRuleSetName}
+                          patternName={activePatternName}
+                          examType={activeRuleSet?.examType}
+                        />
+                      </div>
+                    )}
+                  </section>
+                </>
+              ) : (
+                <RuleEditor
+                  rule={currentRule}
+                  onChange={setCurrentRule}
+                  factOptions={metadataFacts}
+                  operatorOptions={metadataOperators}
+                  actionOptions={availableActions}
+                  factDetails={factDetails}
+                  actionDetails={actionDetails}
+                  targetBaseOptions={targetBaseOptions}
+                  errors={ruleErrors}
+                  saving={isRuleSubmitting}
+                  dirty={isDirty}
+                  alert={ruleAlert}
+                  onDismissAlert={() => setRuleAlert(null)}
+                  onSave={handleSaveRule}
+                  onBack={handleBackToList}
+                />
+              )}
             </div>
           )}
         </ComponentCard>
       </div>
+
+      {ruleSet && (
+        <RuleTemplatesDialog
+          open={isTemplatesOpen}
+          onClose={() => setIsTemplatesOpen(false)}
+          ruleSetId={ruleSet}
+          existingRules={rules}
+          onCreated={() => {
+            fetchRules(ruleSet);
+          }}
+        />
+      )}
+
 
       {/* Pattern Management Modal */}
       <Modal
@@ -1609,23 +1065,25 @@ export default function Ordinance() {
         </h2>
         <div className="space-y-4 pb-4 mb-4">
           <Input
+            id="pattern-name"
             label="Pattern Name"
             value={patternName}
             onChange={(e) => {
-              if (allowedCharsRegex.test(e.target.value)) {
-                setPatternName(e.target.value);
-              }
+              setPatternName(e.target.value);
+              setPatternFieldError(null);
             }}
             placeholder="Enter new or edit existing pattern name"
             maxLength={50}
+            error={!!patternFieldError}
+            hint={patternFieldError ?? undefined}
           />
           <Input
+            id="pattern-description"
             label="Description"
             value={patternDescription}
             onChange={(e) => {
-              if (allowedCharsRegex.test(e.target.value)) {
-                setPatternDescription(e.target.value);
-              }
+              setPatternDescription(e.target.value);
+              setPatternFieldError(null);
             }}
             maxLength={200}
           />
@@ -1637,6 +1095,7 @@ export default function Ordinance() {
                 variant={patternModalAlert.variant}
                 title={patternModalAlert.title}
                 message={patternModalAlert.message}
+                onClose={() => setPatternModalAlert(null)}
               />
             )}
           </div>
@@ -1647,7 +1106,7 @@ export default function Ordinance() {
             disabled={isSubmitting}
           >
             {isSubmitting
-              ? "Saving..."
+              ? "Saving…"
               : isEditingPattern
                 ? "Update Pattern"
                 : "Save Pattern"}
@@ -1692,28 +1151,26 @@ export default function Ordinance() {
 
         <div className="space-y-4 border-b pb-4 mb-4">
           <Input
+            id="ruleset-name"
             label="Exam Type RuleSet Name"
             value={ruleSetName}
             onChange={(e) => {
-              if (allowedCharsRegex.test(e.target.value)) {
-                setRuleSetName(e.target.value);
-              }
+              setRuleSetName(e.target.value);
+              setRuleSetFieldError(null);
             }}
             maxLength={100}
             placeholder="e.g. Regular Ordinance Rules"
+            error={!!ruleSetFieldError}
+            hint={ruleSetFieldError ?? undefined}
           />
-          <div className="flex flex-col gap-1">
-            <label className="text-sm font-medium text-gray-700">Exam Type</label>
-            <Select
-              options={EXAM_TYPES}
-              value={ruleSetExamType}
-              onChange={setRuleSetExamType}
-              placeholder="Select Exam Type (Required)"
-            />
-            <p className="text-xs text-gray-500">
-              This links the RuleSet to exams of this type (e.g. Regular, KT).
-            </p>
-          </div>
+          <FieldSelect
+            label="Exam Type"
+            options={EXAM_TYPES}
+            value={ruleSetExamType}
+            onChange={setRuleSetExamType}
+            placeholder="Select Exam Type (Required)"
+            hint="This links the RuleSet to exams of this type (e.g. Regular, KT)."
+          />
           <Switch
             label="Is Active"
             key={editingRuleSetId || "new"}
@@ -1729,6 +1186,7 @@ export default function Ordinance() {
                 variant={ruleSetModalAlert.variant}
                 title={ruleSetModalAlert.title}
                 message={ruleSetModalAlert.message}
+                onClose={() => setRuleSetModalAlert(null)}
               />
             )}
           </div>
@@ -1740,7 +1198,7 @@ export default function Ordinance() {
             disabled={isSubmitting}
           >
             {isSubmitting
-              ? "Saving..."
+              ? "Saving…"
               : isEditingRuleSet
                 ? "Update Exam Type RuleSet"
                 : "Save Exam Type RuleSet"}
@@ -1785,6 +1243,7 @@ export default function Ordinance() {
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
           <Input
+            id="grade-system-name"
             label="System Name"
             value={currentGradeMaster.name}
             onChange={(e) => {
@@ -1797,6 +1256,7 @@ export default function Ordinance() {
             maxLength={100}
           />
           <Input
+            id="grade-system-description"
             label="Description"
             value={currentGradeMaster.description}
             onChange={(e) => {
@@ -1809,14 +1269,12 @@ export default function Ordinance() {
             maxLength={200}
           />
           <div className="md:col-span-2">
-            <label className="mb-1 block text-sm font-medium text-gray-700">
-              Populate from Preset (Optional)
-            </label>
-            <Select
-              options={[{ value: "", label: "--- Choose a Preset ---" }, ...GRADE_PRESETS]}
+            <FieldSelect
+              label="Populate from Preset (Optional)"
+              options={GRADE_PRESETS}
               value=""
               onChange={(val) => applyPreset(val)}
-              placeholder="Select a standard scale to auto-fill thresholds"
+              placeholder="Choose a standard scale to auto-fill thresholds…"
             />
           </div>
         </div>
@@ -1901,7 +1359,7 @@ export default function Ordinance() {
                       />
                     </td>
                     <td className="px-2 py-2 text-right">
-                      <button onClick={() => removeThreshold(idx)} className="text-red-500 hover:text-red-700 p-1 mt-2">
+                      <button type="button" aria-label={`Remove threshold row ${idx + 1}`} onClick={() => removeThreshold(idx)} className="text-red-500 hover:text-red-700 p-1 mt-2">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </td>
@@ -1920,7 +1378,7 @@ export default function Ordinance() {
           </div>
           <Button variant="outline" onClick={() => setIsGradeModalOpen(false)}>Cancel</Button>
           <Button onClick={handleSaveGradeMaster} disabled={isGradeSubmitting} className="bg-brand-600 hover:bg-brand-700 text-white">
-            {isGradeSubmitting ? "Saving..." : "Save System"}
+            {isGradeSubmitting ? "Saving…" : "Save System"}
           </Button>
         </div>
       </Modal>

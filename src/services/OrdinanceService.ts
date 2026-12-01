@@ -62,6 +62,10 @@ export interface RuleAction {
     expression?: string;
     maxTargetCount: number | null;
     target: string;
+    /** AddGrace: grace is given only if every failing head/subject then passes. */
+    allOrNothing?: boolean;
+    /** AddGrace: JSON text of rows [{"upTo":50,"marks":2},...,{"upTo":null,"marks":10}] (upTo null = "above"). */
+    graceChart?: string | null;
 }
 
 export interface Rule {
@@ -256,10 +260,89 @@ export const OrdinanceService = {
     }
 };
 
+export type FactValueKind = "count" | "marks" | "percent" | "yesno" | "number";
+
+export interface FactDetail {
+    name: string;
+    label: string;
+    description?: string;
+    valueKind?: FactValueKind;
+}
+
+export interface ActionDetail {
+    name: string;
+    label: string;
+    description?: string;
+}
+
 export interface EngineMetadata {
     facts: string[];
     actions: string[];
     operators: string[];
+    factDetails?: FactDetail[];
+    actionDetails?: ActionDetail[];
     subjectScopes?: string[];
     headTypes?: string[];
 }
+
+// === Test on a student (preview, nothing is saved) ===
+export interface PreviewHead {
+    head: string;
+    label: string;
+    outOf: number;
+    pass: number;
+    marksBefore: number | null;
+    marksAfter: number | null;
+    absent: boolean;
+    grace: number;
+}
+
+export interface PreviewSubject {
+    code: string;
+    name: string;
+    passingStrategy: "HeadWise" | "Combined";
+    passedBefore: boolean;
+    passedAfter: boolean;
+    graceSymbol: string | null;
+    heads: PreviewHead[];
+}
+
+export interface PreviewCondition {
+    label: string;
+    valueKind?: "count" | "marks" | "percent" | "yesno" | "number";
+    operator: string;
+    value: string;
+    actual: string | number;
+    met: boolean;
+}
+
+export interface PreviewRule {
+    ruleId: string;
+    name: string;
+    priority: number;
+    symbol: string | null;
+    enabled: boolean;
+    applied: boolean;
+    conditions: PreviewCondition[];
+    effect: string | null;
+}
+
+export interface PreviewResult {
+    seatNo: string;
+    studentName: string;
+    examName: string;
+    ruleSetName: string;
+    resultBefore: string;
+    resultAfter: string;
+    sgpiAfter: number | null;
+    subjects: PreviewSubject[];
+    rules: PreviewRule[];
+}
+
+export const previewRules = async (request: { examId: string; seatNo: string }): Promise<PreviewResult> => {
+    const response = await Client.post<ApiResponse<PreviewResult>>("/Ordinance/Preview", request);
+    if (response.data.success && response.data.data) {
+        return response.data.data;
+    }
+    throw new Error(response.data.message || "Could not check this seat number.");
+};
